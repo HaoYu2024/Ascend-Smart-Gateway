@@ -1,4 +1,4 @@
-﻿# 昇腾智能网关 · Ascend Smart Gateway
+# 昇腾智能网关 · Ascend Smart Gateway
 
 [![version](https://img.shields.io/badge/version-V0.13.3-2ea44f.svg?style=flat-square)](#15-文档索引)
 [![tests](https://img.shields.io/badge/tests-220%20passed-2ea44f.svg?style=flat-square)](#13-二次开发)
@@ -195,6 +195,7 @@ curl.exe http://127.0.0.1:3333/v1/chat/completions `
 | 数据源抽象 | ✅ | 本机 SQLite 与远端端口两种取数方式，可切换、可降级、可快照兜底；适配器可注册扩展（PostgreSQL 等已预留接口） |
 | 用量分析 | ✅ | 直读请求流水：整窗口精确合计 + 任意粒度曲线 + 8 维分组，可与「请求流水」逐项对账 |
 | 可视化与导出 | ✅ | 体验/用量页均为图表 + 表格，每张图可下载 PNG、导出 CSV |
+| 应急密钥（Break-glass） | ✅ | 崩溃/网关不可用时自动外发裸金属平台 Key；HTTP 邮件 API + SMTP 兜底、集群选主、CSV 联系人、弹窗维护、全程审计 |
 | 经营看板 + CSV/JSON 导出 | ✅ | 9 个页面，零前端依赖，图表全部内联 SVG |
 | L2/L1 深度监控 | ⚙️ 可选 | 抓取 vLLM/MindIE 与 NPU Exporter |
 | 配额 / 优先级 | ⏳ V0.2 | 已有每 Key 限流与并发上限作为过渡 |
@@ -422,7 +423,132 @@ V0.11 修复的实际问题：
 * 交付包曾包含 `.env`——现在**绝不包含**，且启动会提示缺失密钥。
 
 生产前请确认：`test_endpoints: false`、管理面限内网 + TLS、限流已配置、密钥已轮换、数据目录 0700。
-细则见 [docs/security.md](docs/security.md)。
+启用应急通道时额外确认：裸金属 Key 只通过 `.env` 或加密存储提供、主密钥已随库备份、
+应急接口只有平台管理员可达、演练后已轮换外发过的 Key。
+细则见 [docs/security.md](docs/security.md) 与 [docs/emergency.md](docs/emergency.md)。
+
+---
+
+## 11. 应急密钥（Break-glass）
+
+先说清用途：**这套机制是为"业务已经不可用"准备的**。当网关或它前面的 Python 业务代码崩溃、
+管理入口打不开、运维又没有其它取数通道时，网关的应急通道会按策略把**裸金属平台 API Key**
+通过邮件发给平台管理员与关键用户，让人能直接到裸金属平台侧接管资源。
+
+它**不是**日常运维通知，也**不是**密钥分发系统：平时关闭，只在应急时触发，并且全程留痕。
+
+### 11.1 它解决什么问题
+
+| 场景 | 常规手段 | 应急密钥要做的 |
+|---|---|---|
+| Python 推理服务崩溃、网关后端全挂 | 等人到现场、翻文档找 Key | 连续自检失败后自动发信，正文直接带 Key |
+| 网关进程本身挂了 | 谁都发不出告警 | 外部看门狗进程（独立于网关）读库发信 |
+| 多节点集群只有一台能出公网 | 其它节点发不出也报不了错 | 数据库租约选主，事件委派给能联网的节点 |
+| 值班表在 Excel 里 | 页面上一条条加不现实 | 弹窗维护 + CSV 模板下载/上传 |
+| Key 存哪都不放心 | 明文放配置文件 | 落库前 AES-256-GCM 加密，接口只回掩码 |
+
+### 11.2 配置在哪（三层，优先级从高到低）
+
+1. **`.env`**（运维可快速接管，页面上会显示"由 .env 提供"）：
+   `SMART_GATE_EMERGENCY_ENABLED`、`SMART_GATE_EMERGENCY_SECRET`、
+   `SMART_GATE_MAIL_API_URL`、`SMART_GATE_MAIL_API_KEY`、`SMART_GATE_MAIL_FROM`、
+   `SMART_GATE_MAIL_PROVIDER`、`SMART_GATE_SMTP_*`、`SMART_GATE_BAREMETAL_API_KEY`、
+   `SMART_GATE_EMERGENCY_ADMIN_EMAILS`、`SMART_GATE_NODE_ID`、`SMART_GATE_CLUSTER_ID`。
+2. **数据库 settings**：看板「设置 → 应急密钥」里保存的值，热更新、无需重启。
+3. **`config/gateway.*.yaml` 的 `emergency:` 段**：默认值与启动期参数。
+
+`.env.example` 已给出逐项注释；最小可用配置只有三行：
+
+```ini
+SMART_GATE_EMERGENCY_ENABLED=true
+SMART_GATE_MAIL_API_URL=https://api.resend.com/emails
+SMART_GATE_MAIL_API_KEY=re_xxxxxxxx
+SMART_GATE_MAIL_FROM=gateway@example.com
+```
+
+> 主密钥：`SMART_GATE_EMERGENCY_SECRET`（64 位 hex / base64）。不设置时自动生成
+> `<data_dir>/emergency.key`（0600）。**它和数据库必须一起备份**，丢了已存密钥只能重新录入。
+
+### 11.3 邮件通道：HTTP 邮件 API 为主，SMTP 兜底
+
+* **HTTP 邮件 API**（`fetch()`）：内置 `resend`、`sendgrid`、`custom` 三种模板。
+  阿里云邮件推送、腾讯云 SES、企业自建网关用 `custom`：配一段 JSON 模板，
+  用 `${to}` / `${from}` / `${subject}` / `${text}` / `${html}` 占位即可，无需改代码。
+* **SMTP**（`node:net` + `node:tls` + `node:crypto`）：25 明文 / 587 STARTTLS / 465 隐式 TLS，
+  支持 `AUTH PLAIN` / `AUTH LOGIN`，用于"公网 HTTP 出不去、只有内网中继"的局点。
+* 两者都失败才判失败；HTTP 失败会自动降级到 SMTP。
+
+### 11.4 特殊用户：弹窗 + CSV
+
+看板「设置 → 应急密钥 → 应急联系人」：
+
+* **新增/编辑**走弹窗（姓名、邮箱、角色、租户/用户/业务归属、启停、备注）。
+* **批量**走 CSV：`下载模板` → 线下填写 → `上传 CSV` → `预览校验` → `确认导入`。
+  表头中英文都认：
+  `name,email,role,tenant_id,user_id,business_id,enabled,note`
+  （`姓名,邮箱,角色,租户ID,用户ID,业务ID,启用,备注`）。
+* 角色：`admin`（平台管理员）、`key_user`（策略指定关键用户）、`oncall`（值班）。
+  导入模式 `merge` 按邮箱合并，`replace` 先清空再导入；任何一行出错都不影响其它行。
+* 平台管理员（`users.role=admin` 且有邮箱）会被自动纳入收件人，可用
+  `policy.include_admin_users=0` 关闭。
+
+### 11.5 什么时候触发
+
+1. **进程内自检**（默认每 30s）：数据库读写、近 5 分钟失败率（阈值 + 最小样本）、
+   上游端点健康、可选的 Python 服务健康地址（`policy.probe_url`）。
+   连续 `unhealthy_failures`（默认 3）次不健康 → 发告警；恢复后补发"已恢复"。
+2. **外部看门狗**（网关本身挂掉时唯一有效的手段）：
+
+```powershell
+# 单次检查（适合 cron / systemd timer），--once 退出码 0 健康、1 不健康
+node scripts/emergency-watch.mjs --profile blank --once
+
+# 常驻（30s 一次，连续 3 次失败才发信）
+node scripts/emergency-watch.mjs --profile blank --gateway http://127.0.0.1:3334 --interval 30 --failures 3
+
+# 只看会发什么，不真发
+node scripts/emergency-watch.mjs --profile blank --once --dry-run
+```
+
+cron 示例（每分钟检查一次，失败时写库并投递）：
+
+```cron
+* * * * * cd /opt/smart-gate && /opt/smart-gate/dist/node-runtime/node scripts/emergency-watch.mjs --profile blank --once >> /var/log/smart-gate-emergency.log 2>&1
+```
+
+### 11.6 联网要求与集群选主
+
+* 保存/启用应急配置前会**先探测联网**（DNS + HTTP 或 TCP）。本机不通且**集群里没有可联网节点**时拒绝保存。
+  纯内网调试可关闭 `policy.require_network=false`。
+* 多节点：`SMART_GATE_NODE_ID` 唯一、`SMART_GATE_CLUSTER_ID` 一致。
+  每台节点把自己的联网状态心跳写进 `emergency_leases`；**发信托管租约**保证同一时刻只有一台机器发信。
+* 不能出网的节点会把事件写成 `delegated`，由能联网的节点（看门狗或进程内自检）认领投递；
+  谁都联不上时事件记为 `network_unavailable` 并明确报错，**不会假装发送成功**。
+
+### 11.7 安全与审计
+
+* 裸金属 Key、邮件 API Key、SMTP 口令落库前加密（AES-256-GCM，随机 IV + AAD）；
+  接口只返回 `bm-…7890` 形式的掩码与指纹。
+* 应急接口**仅平台管理员**可用；租户管理者访问返回 403。
+* 每次触发、抑制、委派、每跳投递、确认动作都落库（`emergency_events` / `emergency_deliveries`），
+  并写审计日志；演练也是真实发信，会留下完整证据链。
+* 建议：演练时先 `--dry-run`；正式演练后**立即轮换**已外发的裸金属 Key。
+
+### 11.8 验收四步
+
+```powershell
+# 1. 配置并保存（也可以只在页面上点）
+# 2. 探测联网
+curl -X POST http://127.0.0.1:3334/admin/api/emergency/probe -H "x-admin-token: <token>"
+
+# 3. 发测试告警（默认不带真实密钥）
+curl -X POST http://127.0.0.1:3334/admin/api/emergency/test -H "x-admin-token: <token>" -H "content-type: application/json" -d "{}"
+
+# 4. 演练（真实带 Key）→ 在页面上点「确认」归档
+curl -X POST http://127.0.0.1:3334/admin/api/emergency/trigger -H "x-admin-token: <token>" -H "content-type: application/json" -d "{\"includeKey\":true}"
+```
+
+完整接口、CSV 字段与排障见 [docs/emergency.md](docs/emergency.md)。
 
 ---
 
@@ -438,10 +564,16 @@ Invoke-RestMethod http://127.0.0.1:3333/readyz
 
 # 重建演示数据（会清空 local 库）
 & .\dist\node-runtime\node.exe scripts/seed.mjs --profile local --reset
+
+# 应急通道：单次健康检查 / 常驻看门狗 / 只看不发
+& .\dist\node-runtime\node.exe scripts/emergency-watch.mjs --profile blank --once
+& .\dist\node-runtime\node.exe scripts/emergency-watch.mjs --profile blank --interval 30 --failures 3
+& .\dist\node-runtime\node.exe scripts/emergency-watch.mjs --profile blank --once --dry-run
 ```
 
 * **停机**：`Ctrl+C` 后先 `/readyz` 变 503，再等长流跑完（默认 15s）。
 * **升级**：备份数据库 → 停服务 → 替换代码（保留 `data/` 与 `config/`）→ 启动，自动跑迁移。
+* **应急通道巡检**：把 `emergency-watch.mjs --once` 挂进 cron，并定期在看板「设置 → 应急密钥」做一次演练与确认。
 * **排障**：`SMART_GATE_LOG_LEVEL=debug`、`SMART_GATE_LOG_FORMAT=pretty`；常见错误对照见 [docs/deployment.md](docs/deployment.md#9-排障)。
 
 ---
