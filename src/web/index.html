@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="color-scheme" content="dark" />
+  <meta name="description" content="昇腾智能网关 V0.13.1 管理控制台：租户、密钥、模型端点、用量与 SLA。" />
+  <title>昇腾智能网关 · 管理控制台</title>
+  <link rel="stylesheet" href="./styles.css?v=0.13.3" />
+</head>
+<body>
+  <!-- 应用骨架：全部内容由 app.js 渲染，保证各页结构一致 -->
+  <div id="app" class="app">
+    <aside id="sidebar" class="sidebar" aria-label="主导航"></aside>
+    <div class="main">
+      <header id="topbar" class="topbar"></header>
+      <div id="main" class="content" role="main"></div>
+    </div>
+  </div>
+
+  <!-- 覆盖层根节点：登录 / 模态框 / 抽屉 / 提示 -->
+  <div id="login-root"></div>
+  <div id="modal-root"></div>
+  <div id="drawer-root"></div>
+  <div id="toast-root" class="toast-root" role="status" aria-live="polite"></div>
+
+  <noscript>
+    <div class="noscript">
+      <strong>此控制台需要启用 JavaScript。</strong>
+      <span>管理接口仍可直接访问：<code>/admin/api/overview</code>（需 <code>x-admin-token</code> 请求头）。</span>
+    </div>
+  </noscript>
+
+  <script type="module" src="./app.js?v=0.13.3"></script>
+</body>
+</html>

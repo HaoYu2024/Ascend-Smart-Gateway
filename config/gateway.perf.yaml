@@ -1,0 +1,131 @@
+# =============================================================================
+# 昇腾智能网关 — 压测 / 联调版（perf）
+#
+# 特点：
+#   * 上游指向本机模拟上游（scripts/mock-upstream.mjs），不调用任何真实模型、不产生费用
+#   * 开启测试端口 /__test/*（仅用于压测，生产环境必须关闭）
+#   * 不生成演示流水，只保留真实压测数据
+#
+# 使用：
+#   node scripts/mock-upstream.mjs --port 18090
+#   node scripts/seed.mjs --profile perf --reset      # 建租户/密钥
+#   node src/main.mjs --profile perf
+#   node scripts/load-test.mjs --profile perf --concurrency 50 --duration 30
+# =============================================================================
+
+profile: perf
+
+data_dir: ./data/perf
+
+server:
+  host: 127.0.0.1
+  port: 18080
+  public_url: http://127.0.0.1:18080
+  admin_path: /admin
+  body_limit_bytes: 8388608
+  trust_proxy: true
+  # 压测专用：/__test/echo 等端点，生产必须为 false
+  test_endpoints: true
+
+# 压测时放宽单 Key 并发，避免限流掩盖网关真实容量
+security:
+  rate_limit_per_minute: 0
+  max_inflight_per_key: 0
+
+storage:
+  driver: sqlite
+  path: ./data/perf/gateway.db
+  journal_mode: WAL
+  busy_timeout_ms: 10000
+  store_content: false
+  log_retention_days: 30
+  flush_interval_ms: 200
+
+metering:
+  inject_stream_usage: true
+  estimate_tokens: true
+  slow_request_ms: 30000
+
+aggregation:
+  incremental: true
+  retention_days: 90
+
+observability:
+  engine_metrics:
+    enabled: false
+  npu_exporter:
+    enabled: false
+
+upstream:
+  timeout_ms: 120000
+  user_agent: ascend-smart-gateway/0.11.0-perf
+  session_header: x-opencode-session
+  max_retries: 0
+
+bootstrap:
+  mode: merge
+  models:
+    - id: perf-chat
+      backend_model: mock-chat
+      protocol: openai
+      engine: mock
+      hardware: cpu
+      description: 压测用 OpenAI 协议模拟模型（不调用真实模型）
+      aliases: [perf]
+      endpoints:
+        - id: ep-perf-chat
+          base_url: http://127.0.0.1:18090/v1
+          protocol: openai
+          api_key: mock-key
+          weight: 100
+
+    - id: perf-anthropic
+      backend_model: mock-anthropic
+      protocol: anthropic
+      engine: mock
+      hardware: cpu
+      description: 压测用 Anthropic 协议模拟模型
+      endpoints:
+        - id: ep-perf-anthropic
+          base_url: http://127.0.0.1:18090/anthropic/v1
+          protocol: anthropic
+          api_key: mock-key
+          weight: 100
+
+    - id: perf-slow
+      backend_model: mock-slow
+      protocol: openai
+      engine: mock
+      hardware: cpu
+      description: 压测用长流模拟模型（约 10 秒输出）
+      endpoints:
+        - id: ep-perf-slow
+          base_url: http://127.0.0.1:18090/v1
+          protocol: openai
+          api_key: mock-key
+          weight: 100
+    - id: perf-embed
+      backend_model: mock-embed
+      protocol: openai
+      engine: mock
+      hardware: cpu
+      description: 压测用 Embedding 模拟模型
+      endpoints:
+        - id: ep-perf-embed
+          base_url: http://127.0.0.1:18090/v1
+          protocol: openai
+          api_key: mock-key
+          weight: 100
+
+  services:
+    - id: mock-service
+      name: 模拟上游受控转发
+      base_url: http://127.0.0.1:18090
+      allow_paths: [/v1/models, /__mock/*]
+      api_key: mock-key
+      enabled: true
+
+seed:
+  enabled: false
+  demo_days: 0
+  demo_volume: 0

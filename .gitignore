@@ -1,0 +1,35 @@
+# Local credentials and machine-specific configuration
+.env
+.env.*
+!.env.example
+!.env_sample
+.admin-token
+data/
+!data/
+data/*
+!data/cases/
+data/cases/*
+!data/cases/*.db
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+!data/cases/*.db
+!data/cases/*.sqlite
+!data/cases/*.sqlite3
+
+# Local runtime, logs, caches, and generated packages
+node_modules/
+dist/*
+!dist/node-runtime/
+dist/node-runtime/*
+!dist/node-runtime/node.exe
+!dist/node-runtime/bin/
+dist/node-runtime/bin/*
+!dist/node-runtime/bin/node
+*.log
+*.tmp
+_probe/
+.DS_Store
+Thumbs.db

@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>申请 API Key · 昇腾智能网关</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <main class="apply-shell">
+    <header class="apply-head">
+      <div class="brand">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 2.6l8 4.6v9.6l-8 4.6-8-4.6V7.2l8-4.6z" />
+          <path d="M12 8.2l4 2.3v4.6l-4 2.3-4-2.3v-4.6l4-2.3z" />
+        </svg>
+        <div>
+          <h1>申请 API Key</h1>
+          <p>Ascend Smart Gateway · 项目自助接入</p>
+        </div>
+      </div>
+      <span class="badge">无需登录</span>
+    </header>
+
+    <section class="card" id="form-card">
+      <h2>输入邀请码</h2>
+      <p class="hint">
+        邀请码由项目管理员在管理端「租户与密钥」中生成，<strong>24 小时内有效、只能使用一次</strong>。
+        兑换成功后，邀请码立即作废。
+      </p>
+      <form id="apply-form" autocomplete="off">
+        <label class="field">
+          <span>邀请码</span>
+          <input id="invitation" name="invitation" class="input" type="text"
+                 placeholder="sg:invite:…" spellcheck="false" required />
+        </label>
+        <button class="btn" type="submit" id="submit-btn">换取 API Key</button>
+      </form>
+      <p class="error" id="error" hidden></p>
+    </section>
+
+    <section class="card" id="result-card" hidden>
+      <h2>签发成功</h2>
+      <p class="hint">明文密钥只显示这一次，关闭页面后无法再次查看。请立即复制并写入业务系统配置。</p>
+      <div class="key-box">
+        <code id="issued-key"></code>
+        <button class="btn btn-sm" type="button" id="copy-btn">复制</button>
+      </div>
+      <dl class="meta">
+        <div><dt>所属租户</dt><dd id="meta-tenant">—</dd></div>
+        <div><dt>所属项目</dt><dd id="meta-business">—</dd></div>
+        <div><dt>密钥类型</dt><dd id="meta-scope">项目密钥</dd></div>
+      </dl>
+      <p class="hint">使用方法：在请求头加入 <code>Authorization: Bearer &lt;密钥&gt;</code>，模型名使用项目约定的逻辑模型 ID。</p>
+      <button class="btn btn-ghost" type="button" id="again-btn">再申请一个</button>
+    </section>
+
+    <footer class="apply-foot">
+      <span>令牌由网关签发，数据库只保存哈希；如有疑问请联系项目管理员。</span>
+      <span id="gateway-time"></span>
+    </footer>
+  </main>
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

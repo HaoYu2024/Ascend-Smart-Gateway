@@ -1,0 +1,154 @@
+# =============================================================================
+# 昇腾智能网关 V0.1 — 空白版（blank）
+#
+# 用途：交付给客户局点的干净版本。
+#   * 数据库为空：没有租户、用户、业务、密钥、模型
+#   * 不生成演示流水，看板显示空态与初始化向导
+#   * 首次启动自动生成管理令牌，其余全部由管理员通过界面/接口建立
+#
+# 部署后打开 http://<host>:3334/admin ，用 data/blank/admin-token.txt 中的令牌登录，
+# 按「租户 → 用户 → 业务 → API Key → 模型 → 端点」顺序完成初始化。
+# =============================================================================
+
+profile: blank
+
+data_dir: ./data/blank
+
+server:
+  host: 0.0.0.0
+  port: 3334
+  public_url: http://127.0.0.1:3334
+  admin_path: /admin
+  body_limit_bytes: 8388608
+  trust_proxy: true
+
+storage:
+  driver: sqlite
+  path: ./data/blank/gateway.db
+  journal_mode: WAL
+  busy_timeout_ms: 5000
+  store_content: false
+  log_retention_days: 90
+  flush_interval_ms: 200
+
+security:
+  admin_token: ${SMART_GATE_ADMIN_TOKEN:-}
+  session_ttl_hours: 12
+  rate_limit_per_minute: 0
+  strict_key_format: true
+  # 租户管理者令牌（可选）：持有者只能查看/管理本租户的 API Key，进不了平台级页面。
+  # 也可以用环境变量：SMART_GATE_TENANT_ADMIN_TOKENS="t001:<token>,t002:<token>"
+  # tenant_admin_tokens:
+  #   - tenant_id: t001
+  #     token: ${SMART_GATE_TENANT_T001_TOKEN}
+  #     name: 园区运维
+
+metering:
+  inject_stream_usage: true
+  estimate_tokens: true
+  slow_request_ms: 30000
+
+aggregation:
+  incremental: true
+  retention_days: 400
+
+observability:
+  engine_metrics:
+    enabled: false
+    interval_seconds: 30
+  npu_exporter:
+    enabled: false
+    endpoint: http://127.0.0.1:9100/metrics
+    interval_seconds: 30
+
+upstream:
+  timeout_ms: 600000
+  user_agent: ascend-smart-gateway/0.1.0
+  session_header: x-opencode-session
+  default_headers: {}
+
+bootstrap:
+  mode: merge
+  # 空白版不预置任何模型。客户在「模型与服务」页面注册，例如：
+  #   id: qwen-general          对外逻辑模型 ID（业务系统只认这个）
+  #   backend_model: Qwen-27B   推理引擎里的真实模型名
+  #   base_url: http://10.0.0.11:8000/v1
+  #   protocol: openai          对应 vLLM-Ascend / MindIE 的 OpenAI 兼容接口
+  models: []
+  services: []
+
+seed:
+  enabled: false
+  demo_days: 0
+  demo_volume: 0
+  reset_on_start: false
+
+# =============================================================================
+# 应急密钥（Break-glass）
+#
+# 用途：当网关或其后端（例如 Python 推理服务）崩溃、管理入口不可用时，
+# 自动把「裸金属平台 API Key」通过 HTTP 邮件 API / SMTP 发给平台管理员
+# 与策略指定的关键用户，让运维能在业务中断期间直接操作底层平台。
+#
+# 配置分三层，优先级：环境变量 > 数据库（看板「设置 → 应急密钥」）> 本文件。
+# 密钥类字段（mail.api_key / smtp.pass / baremetal.key）在数据库里以
+# AES-256-GCM 密文存放，主密钥来自 SMART_GATE_EMERGENCY_SECRET 或
+# <data_dir>/emergency.key（首次启动自动生成，务必随数据库备份）。
+#
+# 联网要求：本机必须能访问邮件通道；集群部署时至少一台能联网即可 ——
+# 不能出网的节点会把事件写成 delegated，由能联网的节点认领投递。
+# 想在没有外网的纯内网先落配置，把 policy.require_network 设为 false。
+# =============================================================================
+emergency:
+  enabled: false                 # 也可以由 SMART_GATE_EMERGENCY_ENABLED=true 打开
+  # secret: ${SMART_GATE_EMERGENCY_SECRET}
+  # key_file: ./data/blank/emergency.key
+
+  mail:
+    # 主通道：HTTP 邮件 API（provider: custom / resend / sendgrid）
+    url: ${SMART_GATE_MAIL_API_URL:-}
+    provider: custom
+    from: ${SMART_GATE_MAIL_FROM:-}
+    from_name: 昇腾智能网关应急通道
+    auth_header: Authorization
+    auth_scheme: Bearer
+    api_key: ${SMART_GATE_MAIL_API_KEY:-}
+    timeout_ms: 10000
+    retries: 2
+    # custom 模式的 JSON 模板；留空使用通用信封 {from,to[],subject,text,html}
+    # template: '{"from":"${from}","to":["${to}"],"subject":"${subject}","text":"${text}"}'
+
+  smtp:
+    # 兜底通道：内网邮件中继（25 明文 / 587 STARTTLS / 465 隐式 TLS）
+    host: ${SMART_GATE_SMTP_HOST:-}
+    port: 465
+    secure: true
+    starttls: false
+    user: ${SMART_GATE_SMTP_USER:-}
+    pass: ${SMART_GATE_SMTP_PASS:-}
+    from: ${SMART_GATE_SMTP_FROM:-}
+
+  baremetal:
+    label: 裸金属平台 API Key
+    # 建议只放 .env：SMART_GATE_BAREMETAL_API_KEY=...
+    key: ${SMART_GATE_BAREMETAL_API_KEY:-}
+
+  policy:
+    cooldown_minutes: 30          # 同一故障的提醒间隔，避免告警风暴
+    require_network: true         # 配置/启用前必须验证联网（集群有联网节点亦可）
+    include_key: true             # 告警邮件里是否附带真实密钥
+    key_roles: [admin, key_user]  # 哪些角色会收到密钥
+    heartbeat_seconds: 30         # 进程内自检周期
+    unhealthy_failures: 3         # 连续失败几次才发告警
+    error_rate_threshold: 0.5     # 近 5 分钟失败率阈值
+    min_samples: 20               # 低于该请求量不做失败率判定
+    notify_recovery: true         # 恢复后补发"已恢复"通知
+    # probe_url: http://127.0.0.1:8000/health   # Python 服务健康检查地址
+    max_recipients: 200
+
+  cluster:
+    id: default
+    # node_id: node-a            # 留空取主机名；集群内必须唯一
+    lease_seconds: 120           # 发信托管租约：同一时刻只有一台机器发信
+    peer_fresh_seconds: 90       # 节点心跳有效期
+

@@ -1,0 +1,37 @@
+# 空白版：交付到客户局点的干净实例
+#
+#   cd docker
+#   docker compose -f docker-compose.blank.yml up -d --build
+#   docker exec smart-gate-blank cat /app/data/blank/admin-token.txt
+#   open http://<host>:3334/admin/
+#
+# 空库启动：无租户、无密钥、无模型，按管理界面「初始化向导」完成接入。
+name: ascend-smart-gateway-blank
+
+services:
+  gateway:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    image: ascend-smart-gateway:0.1.0
+    container_name: smart-gate-blank
+    ports:
+      - "3334:8080"
+    environment:
+      SMART_GATE_PROFILE: blank
+      # 容器内监听 8080，host 端口映射为 3334（见 ports）
+      SMART_GATE_PORT: 8080
+      SMART_GATE_HOST: 0.0.0.0
+      SMART_GATE_LOG_FORMAT: json
+      # 如需固定管理令牌（推荐由客户自行设置），取消注释：
+      # SMART_GATE_ADMIN_TOKEN: ${SMART_GATE_ADMIN_TOKEN}
+    volumes:
+      - ../config:/app/config:ro
+      - ../data/blank:/app/data/blank
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/healthz"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3

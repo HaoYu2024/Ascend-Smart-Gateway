@@ -1,0 +1,41 @@
+{
+  "name": "ascend-smart-gateway",
+  "version": "0.13.3",
+  "private": true,
+  "description": "昇腾智能网关 V0.13.2 — 算力可见：统一入口、三级业务身份、请求级计量、体验下钻与多数据源看板（SQLite / 零依赖）",
+  "type": "module",
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "bin": {
+    "smart-gate": "src/main.mjs"
+  },
+  "scripts": {
+    "start": "node src/main.mjs --profile local",
+    "start:demo": "node src/main.mjs --profile local",
+    "start:business": "node src/main.mjs --profile blank",
+    "start:local": "node src/main.mjs --profile local",
+    "start:blank": "node src/main.mjs --profile blank",
+    "seed:local": "node scripts/seed.mjs --profile local --reset",
+    "seed:blank": "node scripts/seed.mjs --profile blank --reset",
+    "smoke": "node scripts/smoke.mjs --profile local",
+    "simulate": "node scripts/load-sim.mjs --profile local --duration 20 --concurrency 6",
+    "bench": "node scripts/bench.mjs --profile local --samples 40",
+    "mock": "node scripts/mock-upstream.mjs --port 18090",
+    "seed:perf": "node scripts/seed.mjs --profile perf --reset",
+    "start:perf": "node src/main.mjs --profile perf",
+    "load": "node scripts/load-test.mjs --profile perf",
+    "test": "node --test \"tests/*.test.mjs\"",
+    "contract": "node --test \"tests/store-contract.test.mjs\" \"tests/sink-contract.test.mjs\"",
+    "conformance": "node scripts/conformance.mjs",
+    "dist": "node scripts/package-dist.mjs",
+    "keys": "node scripts/keys.mjs",
+    "backup": "node scripts/backup.mjs --profile local",
+    "token": "node scripts/token.mjs --profile local",
+    "ports": "node scripts/check-ports.mjs",
+    "emergency:watch": "node scripts/emergency-watch.mjs --profile local",
+    "emergency:once": "node scripts/emergency-watch.mjs --profile local --once",
+    "emergency:drill": "node scripts/emergency-watch.mjs --profile local --once --dry-run",
+    "ui:smoke": "node _probe/ui-smoke.mjs"
+  }
+}
