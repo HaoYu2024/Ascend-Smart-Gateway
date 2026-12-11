@@ -74,6 +74,13 @@ L1 本地代理 / L2 受限 SSH / L3 Break-glass 逐级显式授权，全部由�
 单机无 Redis 也完整可用。它既提升可用性，也为 v0.30 智能选路提供决策轨迹与失败归因。
 见 [v0.21 计划](plans/v0.21-fault-tolerance.md)。
 
+### 0.7 外部对标（一句话）
+
+对标 ModelScope **Twinkle** 与 Rust 网关 **GPROXY** 后，结论是**借架构纪律、不借功能面**：
+先做 6 项"卫生项"（结算唯一出口、失败三分类、确定性排序、版本单一源、许可红线、基准表模板，约 9 人日），
+再按 §7 把 v0.15/v0.16 从"必经主线"改为"可用性档位按键"。
+详见 [对标分析](research/reference-projects-borrowables.md)。
+
 ---
 
 ## 1. 目录与阅读顺序
@@ -100,6 +107,7 @@ UPDATE_MAP/
 │   └── resilience-pipeline.md       ← 错误分类、熔断状态机、Fallback、路由优先级
 └── research/
     ├── gateway-optimization-survey.md ← 别人怎么优化（含可复现数据与引用）
+    ├── reference-projects-borrowables.md ← Twinkle / GPROXY 借鉴项与 P0–P2 优先序
     └── adr-001-runtime-choice.md      ← Node / Go / Rust / C 的决策记录
 ```
 
@@ -107,7 +115,8 @@ UPDATE_MAP/
 
 | 你是谁 | 先读 | 再读 |
 |---|---|---|
-| 决策者 | README §0 | ROADMAP、ADR-001 §5 |
+| 决策者 | README §0 | ROADMAP、ADR-001 §5、[对标分析 §7](research/reference-projects-borrowables.md)（档位改线，待拍板） |
+| 研发（首轮改进） | [对标分析 §6 P0](research/reference-projects-borrowables.md) | 对标分析 §2–§4（借鉴项与三条不变量） |
 | 研发（性能线） | v0.14 + capacity 模型 §1–2 | 调研报告 §4（可直接抄的 8 项） |
 | 研发（分布式线） | v0.15 + heartbeat 协议 | v0.16 演练清单 |
 | 研发（容错线） | v0.21 + resilience-pipeline | v0.15 §4（失败模式）、v0.16 §3（端点健康） |

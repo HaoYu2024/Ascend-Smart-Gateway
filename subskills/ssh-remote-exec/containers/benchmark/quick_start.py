@@ -1,0 +1,304 @@
+#!/usr/bin/env python3
+"""
+Benchmark 快速启动脚本
+用法: python quick_start.py [start|stop|restart|status|exec|set-npu]
+"""
+import paramiko
+import sys
+import time
+
+# SSH 配置
+SSH_HOST = ''
+SSH_PORT = 22
+SSH_USER = 'root'
+SSH_PASSWORD = ''
+
+CONTAINER = 'benchmark'
+IMAGE = 'benchmark:latest'  # 请根据实际镜像更新
+
+# 默认 NPU 卡（宿主机 8 卡 0-7，默认使用 0-3 四卡）
+DEFAULT_NPU_DEVICES = [0, 1, 2, 3]
+
+
+def ssh_connect():
+    client = paramiko.SSHClient()
+    client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+    client.connect(
+        hostname=SSH_HOST, port=SSH_PORT,
+        username=SSH_USER, password=SSH_PASSWORD,
+        timeout=15, allow_agent=False, look_for_keys=False,
+    )
+    return client
+
+
+def run_cmd(client, cmd, timeout=30):
+    stdin, stdout, stderr = client.exec_command(cmd, timeout=timeout)
+    return stdout.read().decode().strip(), stderr.read().decode().strip()
+
+
+def check_container_exists(client):
+    """检查容器是否存在"""
+    out, _ = run_cmd(client, f'docker ps -aq --filter name={CONTAINER}')
+    return bool(out)
+
+
+def check_container_running(client):
+    """检查容器是否运行"""
+    out, _ = run_cmd(client, f'docker ps -q --filter name={CONTAINER} --filter status=running')
+    return bool(out)
+
+
+def build_docker_run_cmd(npus=None):
+    """构建 docker run 命令。
+
+    2026-11-17 修正：改用 --privileged（NPU 容器标准配置，与本 SKILL.md 检查清单一致）。
+    旧写法用 `-v /dev/davinciN` 挂载设备节点（正确机制是 `--device`）且不加 --privileged，
+    cgroup 设备白名单不够 CANN 驱动使用，容器内 CANN 无法枚举 NPU 设备（device_count=0），
+    下游 vLLM 会报 `Error in inspecting model architecture` / `get_arch returned NULL`（假"不认架构"）。
+    --privileged 下容器可见全部宿主机卡（卡号与宿主机一致），选卡用容器内 ASCEND_RT_VISIBLE_DEVICES。
+    """
+    if npus is None:
+        npus = DEFAULT_NPU_DEVICES
+
+    npu_str = ','.join(str(n) for n in npus)
+
+    volume_mounts = ''' -v /usr/local/Ascend/driver/version.info:/usr/local/Ascend/driver/version.info
+  -v /usr/local/Ascend/driver/tools/hccn_tool:/usr/local/Ascend/driver/tools/hccn_tool
+  -v /usr/local/bin/npu-smi:/usr/local/bin/npu-smi
+  -v /usr/local/Ascend/driver/lib64:/usr/local/Ascend/driver/lib64
+  -v /etc/ascend_install.info:/etc/ascend_install.info
+  -v /usr/local/dcmi:/usr/local/dcmi
+  -v /workspace:/workspace
+  -v /data/ckpt:/data/ckpt
+  -v /etc/hccn.conf:/etc/hccn.conf'''
+
+    cmd = f'''docker run -d \\
+  --name {CONTAINER} \\
+  --network host \\
+  --privileged \\
+  -e ASCEND_RT_VISIBLE_DEVICES={npu_str} \\
+  {volume_mounts} \\
+  {IMAGE} \\
+  /bin/bash -c "source /usr/local/Ascend/ascend-toolkit/set_env.sh && source /usr/local/Ascend/cann-9.1.0/share/info/ascendnpu-ir/bin/set_env.sh && source /usr/local/Ascend/nnal/atb/set_env.sh --cxx_abi=$$ATB_CXX_ABI:-1 && exec $$$$@\\"" -- sleep infinity'''
+    return cmd
+
+
+def create_container(client, npus=None):
+    """创建新容器，支持指定 NPU 卡"""
+    if npus is None:
+        npus = DEFAULT_NPU_DEVICES
+
+    print(f'📦 容器不存在，正在从镜像创建 (NPU 卡: {npus})...')
+    cmd = build_docker_run_cmd(npus)
+    out, err = run_cmd(client, cmd, timeout=60)
+    if err and 'error' in err.lower():
+        print(f'❌ 创建失败: {err[:500]}')
+        return False
+    print(f'✅ 容器已创建，挂载 NPU 卡: {npus}')
+    return True
+
+
+def start_container(client, npus=None):
+    """启动容器"""
+    if check_container_running(client):
+        print('ℹ️  容器已在运行')
+        return True
+
+    if not check_container_exists(client):
+        return create_container(client, npus)
+
+    print('🚀 启动容器...')
+    out, err = run_cmd(client, f'docker start {CONTAINER}')
+    if out:
+        print(f'✅ 容器已启动: {out}')
+        return True
+    else:
+        print(f'❌ 启动失败: {err}')
+        return False
+
+
+def stop_container(client):
+    """停止容器"""
+    if not check_container_running(client):
+        print('ℹ️  容器未在运行')
+        return True
+
+    print('🛑 停止容器...')
+    out, err = run_cmd(client, f'docker stop {CONTAINER}')
+    if out:
+        print(f'✅ 容器已停止')
+        return True
+    else:
+        print(f'❌ 停止失败: {err}')
+        return False
+
+
+def status(client):
+    """查看状态"""
+    print(f'\n{"="*60}')
+    print(f'  Benchmark 容器状态: {CONTAINER}')
+    print(f'{"="*60}')
+
+    exists, _ = run_cmd(client, f'docker ps -aq --filter name={CONTAINER}')
+    if not exists:
+        print('❌ 容器不存在')
+        return
+
+    running = check_container_running(client)
+    print(f'  状态: {"✅ 运行中" if running else "⏸️  已停止"}')
+    print(f'  镜像: {IMAGE}')
+
+    if running:
+        # 查看进程
+        procs, _ = run_cmd(client, f'docker exec {CONTAINER} ps aux | grep python | grep -v grep | wc -l')
+        print(f'  Python 进程: {procs}')
+
+        # 查看 NPU 设备
+        npus, _ = run_cmd(client, f'docker exec {CONTAINER} ls /dev/davinci* 2>/dev/null | grep -oE "davinci[0-9]+" | sort')
+        if npus:
+            npu_list = [n.replace('davinci', '') for n in npus.split('\n')]
+            print(f'  NPU 设备: {npu_list}')
+
+    print(f'{"="*60}\n')
+
+
+def exec_in_container(client, cmd):
+    """在容器中执行命令"""
+    print(f'⚡ 执行: {cmd}')
+    out, err = run_cmd(client, f'docker exec {CONTAINER} bash -l -c "{cmd}"')
+    if out:
+        print(out[:2000])
+    if err:
+        print(f'错误: {err[:1000]}')
+
+
+def set_npu_devices(client, npus):
+    """
+    设置容器内可用的 NPU 卡
+    通过修改 .bashrc 中的环境变量控制
+    """
+    if not check_container_running(client):
+        print('❌ 容器未运行')
+        return False
+
+    npu_str = ','.join(str(n) for n in npus)
+    print(f'🔧 设置可用 NPU 卡: {npus}')
+
+    # 创建 Python 脚本修改 .bashrc
+    fix_script = f'''#!/usr/bin/env python3
+import re
+
+with open('/root/.bashrc', 'r') as f:
+    content = f.read()
+
+# 替换 NPU 设备配置
+content = re.sub(
+    r'export ASCEND_VISIBLE_DEVICES=.*',
+    f'export ASCEND_VISIBLE_DEVICES={npu_str}',
+    content
+)
+content = re.sub(
+    r'export NPU_VISIBLE_DEVICES=.*',
+    f'export NPU_VISIBLE_DEVICES={npu_str}',
+    content
+)
+content = re.sub(
+    r'export ASCEND_RT_VISIBLE_DEVICES=.*',
+    f'export ASCEND_RT_VISIBLE_DEVICES={npu_str}',
+    content
+)
+
+with open('/root/.bashrc', 'w') as f:
+    f.write(content)
+
+print('OK')
+'''
+
+    # 上传到宿主机
+    import tempfile
+    with tempfile.NamedTemporaryFile(mode='w', suffix='.py', delete=False) as f:
+        f.write(fix_script)
+        tmp_path = f.name
+
+    sftp = client.open_sftp()
+    sftp.put(tmp_path, '/tmp/set_npu.py')
+    sftp.close()
+
+    # docker cp 到容器
+    run_cmd(client, f'docker cp /tmp/set_npu.py {CONTAINER}:/tmp/set_npu.py')
+
+    # 执行
+    out, err = run_cmd(client, f'docker exec {CONTAINER} python3 /tmp/set_npu.py')
+    if out == 'OK':
+        print(f'✅ .bashrc 已更新')
+    else:
+        print(f'❌ 更新失败: {err}')
+        return False
+
+    # 验证
+    verify_cmd = 'bash -l -c "env | grep ASCEND_VISIBLE"'
+    out, _ = run_cmd(client, f'docker exec {CONTAINER} {verify_cmd}')
+    print(f'✅ 验证: {out}')
+    return True
+
+
+def main():
+    if len(sys.argv) < 2:
+        print('用法: python quick_start.py [start|stop|restart|status|exec|set-npu]')
+        print('')
+        print('命令:')
+        print('  start [--npus 6,7]     启动容器 (指定 NPU 卡，默认 0,1,2,3)')
+        print('  stop                  停止容器')
+        print('  restart [--npus 6,7]   重启容器')
+        print('  status                查看状态')
+        print('  exec <command>         在容器中执行命令')
+        print('  set-npu <6,7>          设置可用 NPU 卡')
+        sys.exit(1)
+
+    action = sys.argv[1]
+    npus = None
+
+    # 解析 --npus 参数
+    if len(sys.argv) >= 3 and sys.argv[2] == '--npus':
+        npus = [int(x.strip()) for x in sys.argv[3].split(',')]
+
+    # 解析 set-npu 命令的参数
+    if action == 'set-npu' and len(sys.argv) >= 3:
+        npus = [int(x.strip()) for x in sys.argv[2].split(',')]
+
+    try:
+        client = ssh_connect()
+        print(f'✅ 已连接到 {SSH_HOST}')
+
+        if action == 'start':
+            start_container(client, npus)
+        elif action == 'stop':
+            stop_container(client)
+        elif action == 'restart':
+            stop_container(client)
+            time.sleep(2)
+            start_container(client, npus)
+        elif action == 'status':
+            status(client)
+        elif action == 'exec':
+            if len(sys.argv) < 3:
+                print('❌ 请提供要执行的命令')
+                sys.exit(1)
+            exec_in_container(client, sys.argv[2])
+        elif action == 'set-npu':
+            if not npus:
+                print(f'❌ 请指定 NPU 卡，如: python quick_start.py set-npu 6,7')
+                sys.exit(1)
+            set_npu_devices(client, npus)
+        else:
+            print(f'未知命令: {action}')
+
+    except Exception as e:
+        print(f'❌ 错误: {e}')
+        sys.exit(1)
+    finally:
+        client.close()
+
+
+if __name__ == '__main__':
+    main()
