@@ -2216,7 +2216,7 @@ export class Store {
    * @returns {{groupBy, bucketSeconds, rows, series, totals, coverage, buckets}}
    */
   usageReport({
-    from, to, groupBy = 'business', bucketSeconds = 3600, limit = 20, includePercentiles = true, ...filters
+    from, to, groupBy = 'business', bucketSeconds = 3600, limit = 20, includePercentiles = true, sortBy = 'tokens', ...filters
   } = {}) {
     const column = EXPERIENCE_DIMENSION_COLUMNS[groupBy];
     if (!column) throw new GatewayError('invalid_group_by', `不支持的维度: ${groupBy}`, 400);
@@ -2224,6 +2224,12 @@ export class Store {
     const { where, params } = this.logFilter({ from, to, ...filters });
     const whereSql = where.join(' and ');
     const maxRows = Math.min(Math.max(Number(limit) || 20, 1), 500);
+    const tokenSum = '(coalesce(sum(input_tokens), 0) + coalesce(sum(output_tokens), 0))';
+    // 排序口径跟看板上的"按 Token / 按请求数"开关一致：Top N 必须是当前指标的前 N，
+    // 否则切到"按请求数"只会把 Token 前 N 重新排一遍，请求量大的分组反而看不到。
+    const orderBy = sortBy === 'requests'
+      ? `count(*) desc, ${tokenSum} desc`
+      : `${tokenSum} desc, count(*) desc`;
 
     const totalsRow = this.get(`select ${USAGE_SUM_COLUMNS} from request_logs where ${whereSql}`, ...params);
     const seriesRows = this.all(
@@ -2242,7 +2248,7 @@ export class Store {
          from request_logs
         where ${whereSql}
         group by k
-        order by (coalesce(sum(input_tokens), 0) + coalesce(sum(output_tokens), 0)) desc, count(*) desc
+        order by ${orderBy}
         limit ?`,
       ...params, maxRows,
     );

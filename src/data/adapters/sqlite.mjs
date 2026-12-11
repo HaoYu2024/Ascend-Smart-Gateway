@@ -35,6 +35,7 @@ export function createSqliteAdapter({ entry, getStore, config }) {
           limit: params.limit,
           requestedBucket: params.bucket,
           path: params.path,
+          sortBy: params.sortBy,
         });
       case 'requests':
         return buildRequests({

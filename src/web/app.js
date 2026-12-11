@@ -1821,7 +1821,7 @@ const USAGE_FIELD_MAP = {
   server_id: 'serverId',
 };
 
-/** 缓存键：窗口 + 分组 + 数据源 + 筛选 + 粒度，任何一个变了都必须重新取数 */
+/** 缓存键：窗口 + 分组 + 数据源 + 筛选 + 粒度 + 排序，任何一个变了都必须重新取数 */
 function usageKey() {
   const f = state.usage || {};
   return `usage:${JSON.stringify([
@@ -1829,6 +1829,7 @@ function usageKey() {
     state.usageGroup,
     state.dataSourceId || '',
     f.bucket || '',
+    f.metric || 'tokens',
     f.userId || '',
     f.businessId || '',
     f.modelId || '',
@@ -1913,10 +1914,19 @@ function usageFilterBar(d, sources) {
   </form>`;
 }
 
+/** 总 Token：新结构用 totalTokens，老对端（≤V0.13.2）只有 tokens；两者都没有就回落到行求和 */
+function usageTotalTokens(totals, rows) {
+  const t = totals || {};
+  if (t.totalTokens !== undefined && t.totalTokens !== null) return num(t.totalTokens);
+  if (t.tokens !== undefined && t.tokens !== null) return num(t.tokens);
+  return (rows || []).reduce((sum, row) => sum + num(row.totalTokens), 0);
+}
+
 function usageKpis(d) {
   const t = d.totals || {};
   const requests = num(t.requests);
   const failures = num(t.failures);
+  const totalTokens = usageTotalTokens(t, d.rows);
   const rate = t.successRate === null || t.successRate === undefined
     ? (requests ? num(t.successes) / requests : null)
     : num(t.successRate);
@@ -1926,7 +1936,7 @@ function usageKpis(d) {
       <div class="kpi-value">${fmtInt(requests)}</div>
       <div class="kpi-sub">成功 ${fmtInt(t.successes)} · 失败 ${fmtInt(failures)} · 取消 ${fmtInt(t.cancelled)}</div></div>
     <div class="kpi" data-tone="teal"><div class="kpi-top"><span class="kpi-label">总 Token</span></div>
-      <div class="kpi-value">${fmtCompact(t.totalTokens)}</div>
+      <div class="kpi-value">${fmtCompact(totalTokens)}</div>
       <div class="kpi-sub">输入 ${fmtCompact(t.inputTokens)} · 输出 ${fmtCompact(t.outputTokens)} · 缓存 ${fmtCompact(t.cachedTokens)}</div></div>
     <div class="kpi" data-tone="green"><div class="kpi-top"><span class="kpi-label">成功率</span></div>
       <div class="kpi-value">${rate === null ? '—' : fmtPct(rate)}</div>
@@ -1959,7 +1969,7 @@ function usageTable(rows, groupBy, totals) {
     });
   }
   const label = GROUP_TEXT[groupBy] || '分组';
-  const tokenTotal = num((totals || {}).totalTokens);
+  const tokenTotal = usageTotalTokens(totals, rows);
   return `<div class="table-wrap" style="max-height:none">
     <table class="table wide">
       <thead><tr>
@@ -2006,6 +2016,7 @@ function usageHtml(d) {
   const win = d.window || {};
   const groupBy = d.groupBy || state.usageGroup;
   const totals = d.totals || {};
+  const totalTokens = usageTotalTokens(totals, rows);
   const sources = d.sources || state.sources || [];
   const unavailable = d.dataState === 'unavailable';
   const metric = usageMetric();
@@ -2021,7 +2032,7 @@ function usageHtml(d) {
   return [
     pageHead({
       title: '用量分析',
-      sub: windowSub(win, `<span>${rows.length} 个${esc(GROUP_TEXT[groupBy] || '分组')} · 合计 ${fmtInt(num(totals.totalTokens))} Token</span><span class="sep">·</span>${dataSourceChip(d.dataSourceInfo, sources)}`),
+      sub: windowSub(win, `<span>${rows.length} 个${esc(GROUP_TEXT[groupBy] || '分组')} · 合计 ${fmtInt(totalTokens)} Token</span><span class="sep">·</span>${dataSourceChip(d.dataSourceInfo, sources)}`),
       actions: `<button type="button" class="btn btn-sm" data-action="export-usage">${iconSvg('download', 13)} 服务端导出 CSV</button>`,
     }),
     usageFilterBar(d, sources),
@@ -2083,6 +2094,7 @@ async function renderUsage() {
         window: state.window,
         group_by: state.usageGroup,
         bucket: state.usage.bucket || undefined,
+        sort: usageMetric(),
         limit: 60,
         source: state.dataSourceId || undefined,
         ...usageFilterParams(),
@@ -4348,6 +4360,644 @@ function boolText(value) {
   return value ? '<span style="color:#8bf3c9">启用</span>' : '<span class="dim">关闭</span>';
 }
 
+/* ------------------------------ 应急密钥（Break-glass） ------------------------------ */
+
+const EMERGENCY_ROLE_META = {
+  admin: { label: '平台管理员', tone: 'danger' },
+  key_user: { label: '关键用户', tone: 'info' },
+  oncall: { label: '值班', tone: 'warn' },
+};
+
+const EMERGENCY_STATUS_META = {
+  pending: ['待投递', 'warn'],
+  delegated: ['已委派', 'info'],
+  sending: ['投递中', 'info'],
+  sent: ['已发送', 'success'],
+  partial: ['部分成功', 'warn'],
+  failed: ['失败', 'danger'],
+  suppressed: ['已抑制', 'muted'],
+  acked: ['已确认', 'success'],
+  network_unavailable: ['无外网', 'danger'],
+};
+
+function emergencyRolePill(role) {
+  const meta = EMERGENCY_ROLE_META[role] || { label: role || '—', tone: 'muted' };
+  return pill(meta.label, meta.tone);
+}
+
+function emergencyEventPill(status) {
+  const meta = EMERGENCY_STATUS_META[status] || [status || '—', 'muted'];
+  return pill(meta[0], meta[1]);
+}
+
+function emergencySourceBadge(source) {
+  if (source === 'env') return '<span class="em-src">由 .env 提供</span>';
+  if (source === 'db') return '<span class="em-src">看板配置</span>';
+  return '';
+}
+
+function emergencyChips(em) {
+  const chips = [];
+  chips.push(em.enabled ? pill('已启用', 'success') : pill('未启用', 'muted'));
+  const network = em.network;
+  if (!network) chips.push(pill('联网状态未探测', 'muted'));
+  else if (network.online) {
+    chips.push(pill(`联网就绪 · ${network.via === 'smtp' ? 'SMTP' : 'HTTP'}${network.latencyMs !== null && network.latencyMs !== undefined ? ` ${network.latencyMs}ms` : ''}`, 'success'));
+  } else {
+    chips.push(pill('本机离线', 'danger'));
+  }
+  const leader = em.cluster && em.cluster.leader;
+  if (leader) {
+    chips.push(pill(leader.nodeId === em.nodeId ? '本节点发信' : `发信节点 ${leader.nodeId}`, leader.nodeId === em.nodeId ? 'info' : 'warn'));
+  } else {
+    chips.push(pill('未选主', 'muted'));
+  }
+  if (em.configured && em.configured.recipients > 0) {
+    chips.push(pill(`收件人 ${em.configured.recipients}`, 'info'));
+  } else {
+    chips.push(pill('无收件人', 'danger'));
+  }
+  if (em.baremetal && em.baremetal.keySet) chips.push(pill('密钥已配置', 'success'));
+  else chips.push(pill('密钥未配置', 'warn'));
+  return `<div class="chips em-chips">${chips.join('')}</div>`;
+}
+
+function emergencyConfigForm(em) {
+  const mail = em.mail || {};
+  const smtp = em.smtp || {};
+  const bm = em.baremetal || {};
+  const policy = em.policy || {};
+  const envHint = emergencySourceBadge;
+  return `<form class="mini-form em-form" data-form="emergency-config">
+    <div class="em-section-title">${iconSvg('link', 13)} HTTP 邮件 API（主通道）</div>
+    <div class="form-grid">
+      <label class="field"><span>供应商 ${envHint(mail.providerSource)}</span>
+        <select class="select" name="mail_provider">
+          ${['custom', 'resend', 'sendgrid'].map((item) => `<option value="${item}"${(mail.provider || 'custom') === item ? ' selected' : ''}>${item}${item === 'custom' ? '（通用 JSON 信封 / 自定义模板）' : ''}</option>`).join('')}
+        </select>
+      </label>
+      <label class="field"><span>邮件 API 地址 ${envHint(mail.urlSource)}</span>
+        <input class="input mono" name="mail_url" value="${esc(mail.url || '')}" placeholder="https://api.resend.com/emails" />
+      </label>
+      <label class="field"><span>发件人 ${envHint(mail.fromSource)}</span>
+        <input class="input mono" name="mail_from" value="${esc(mail.from || '')}" placeholder="gateway@example.com" />
+      </label>
+      <label class="field"><span>发件人显示名</span>
+        <input class="input" name="mail_from_name" value="${esc(mail.fromName || '')}" placeholder="昇腾智能网关应急通道" />
+      </label>
+      <label class="field"><span>认证头</span>
+        <input class="input mono" name="mail_auth_header" value="${esc(mail.authHeader || 'Authorization')}" placeholder="Authorization / x-api-key" />
+      </label>
+      <label class="field"><span>API Key ${mail.apiKeySet ? `<span class="em-key-mask mono">${esc(mail.apiKeyMasked)}</span>` : '<span class="dim">未配置</span>'}</span>
+        <input class="input mono" type="password" name="mail_api_key" autocomplete="new-password" placeholder="${mail.apiKeySet ? '留空表示不修改' : '填写邮件服务的 API Key'}" />
+      </label>
+      <label class="field"><span>超时（毫秒）</span>
+        <input class="input" type="number" name="mail_timeout_ms" min="500" max="120000" step="500" value="${esc(mail.timeoutMs)}" />
+      </label>
+      <label class="field"><span>重试次数</span>
+        <input class="input" type="number" name="mail_retries" min="0" max="4" step="1" value="${esc(mail.retries)}" />
+      </label>
+    </div>
+
+    <div class="em-section-title">${iconSvg('layers', 13)} SMTP 兜底（内网中继，可选）</div>
+    <div class="form-grid">
+      <label class="field"><span>SMTP 服务器 ${envHint(smtp.hostSource)}</span>
+        <input class="input mono" name="smtp_host" value="${esc(smtp.host || '')}" placeholder="smtp.example.com（留空则只用 HTTP）" />
+      </label>
+      <label class="field"><span>端口</span>
+        <input class="input" type="number" name="smtp_port" min="1" max="65535" value="${esc(smtp.port)}" />
+      </label>
+      <label class="field"><span>用户名</span>
+        <input class="input mono" name="smtp_user" value="${esc(smtp.user || '')}" placeholder="内网中继可留空" />
+      </label>
+      <label class="field"><span>口令 ${smtp.passSet ? `<span class="em-key-mask mono">${esc(smtp.passMasked)}</span>` : ''}</span>
+        <input class="input mono" type="password" name="smtp_pass" autocomplete="new-password" placeholder="${smtp.passSet ? '留空表示不修改' : 'SMTP 口令'}" />
+      </label>
+      <label class="field full"><span>SMTP 发件人（留空沿用 HTTP 发件人）</span>
+        <input class="input mono" name="smtp_from" value="${esc(smtp.from || '')}" placeholder="gateway@example.com" />
+      </label>
+    </div>
+
+    <div class="em-section-title">${iconSvg('key', 13)} 要交付的裸金属平台 API Key</div>
+    <div class="form-grid">
+      <label class="field"><span>名称</span>
+        <input class="input" name="baremetal_label" value="${esc(bm.label || '')}" placeholder="裸金属平台 API Key" />
+      </label>
+      <label class="field"><span>密钥 ${bm.keySet ? `<span class="em-key-mask mono">${esc(bm.keyMasked)}</span>` : '<span class="dim">未配置</span>'}</span>
+        <input class="input mono" type="password" name="baremetal_key" autocomplete="new-password" placeholder="${bm.keySet ? '留空表示不修改' : 'bm-sk-…（落库自动加密）'}" />
+      </label>
+      <p class="small dim full">${bm.keySet ? `指纹 ${esc(bm.fingerprint || '—')} · 来源 ${esc(bm.source || 'default')} · 环境变量 ${esc(bm.envName || '')}` : '也可以只放在 .env：SMART_GATE_BAREMETAL_API_KEY=…'}</p>
+    </div>
+
+    <div class="em-section-title">${iconSvg('sla', 13)} 策略</div>
+    <div class="form-grid">
+      <label class="field"><span>冷却期（分钟，同一故障只提醒一次）</span>
+        <input class="input" type="number" name="policy_cooldown_minutes" min="0" max="10080" step="1" value="${esc(policy.cooldownMinutes)}" />
+      </label>
+      <label class="field"><span>连续失败几次触发（自检）</span>
+        <input class="input" type="number" name="policy_unhealthy_failures" min="1" max="50" step="1" value="${esc(policy.unhealthyFailures)}" />
+      </label>
+      <label class="field"><span>失败率阈值（0–1）</span>
+        <input class="input" type="number" name="policy_error_rate_threshold" min="0" max="1" step="0.05" value="${esc(policy.errorRateThreshold)}" />
+      </label>
+      <label class="field"><span>最小样本量（低于此值不判失败率）</span>
+        <input class="input" type="number" name="policy_min_samples" min="1" max="1000000" step="1" value="${esc(policy.minSamples)}" />
+      </label>
+      <label class="field full"><span>Python / 依赖服务健康检查地址（可选，留空则只看网关自身指标）</span>
+        <input class="input mono" name="policy_probe_url" value="${esc(policy.probeUrl || '')}" placeholder="http://127.0.0.1:8000/health" />
+      </label>
+      <label class="check"><input type="checkbox" name="policy_include_key" ${policy.includeKey ? 'checked' : ''} /> 告警邮件附带真实密钥</label>
+      <label class="check"><input type="checkbox" name="policy_require_network" ${policy.requireNetwork ? 'checked' : ''} /> 保存/启用前必须验证联网</label>
+      <label class="check"><input type="checkbox" name="policy_notify_recovery" ${policy.notifyRecovery ? 'checked' : ''} /> 恢复后补发通知</label>
+      <label class="check"><input type="checkbox" name="enabled" ${em.enabled ? 'checked' : ''} /> 启用应急通道</label>
+    </div>
+
+    <div class="row wrap gap-8 em-form-actions">
+      <button class="btn btn-sm btn-primary" type="submit">${iconSvg('check', 13)} 保存应急配置</button>
+      <button class="btn btn-sm" type="button" data-action="emergency-probe">${iconSvg('refresh', 13)} 检测联网</button>
+      <button class="btn btn-sm" type="button" data-action="emergency-test">${iconSvg('play', 13)} 发送测试告警</button>
+      <button class="btn btn-sm btn-danger" type="button" data-action="emergency-trigger">${iconSvg('alert', 13)} 演练（真实发信）</button>
+      <button class="btn btn-sm btn-ghost" type="button" data-action="emergency-clear-key">${iconSvg('trash', 13)} 清空已存密钥</button>
+    </div>
+    <p class="small dim">说明：环境变量优先于本页；密钥字段留空表示保持原值。保存与启用前会先探测联网，集群内只要有可联网节点也可通过。</p>
+  </form>`;
+}
+
+function emergencyContactsTable(em) {
+  const contacts = (em.contacts && em.contacts.items) || [];
+  if (contacts.length === 0) {
+    return `<p class="em-empty">还没有应急联系人。点「新增联系人」逐个添加，或下载 CSV 模板批量导入。</p>`;
+  }
+  return `<div class="table-wrap em-table-wrap">
+    <table class="table compact em-table">
+      <thead><tr><th>联系人</th><th>角色</th><th>归属</th><th>关联</th><th>状态</th><th class="action-col">操作</th></tr></thead>
+      <tbody>${contacts.map((contact) => {
+        const flag = (em.contacts.effective || []).find((item) => item.email && contact.email && item.email.toLowerCase() === contact.email.toLowerCase());
+        return `<tr>
+          <td><div class="cell-name"><span class="name">${text(contact.name)}</span><span class="cell-sub">${esc(contact.email)}${contact.source === 'csv' ? ' · CSV' : ''}</span></div></td>
+          <td>${emergencyRolePill(contact.role)}</td>
+          <td class="small dim">${esc(contact.tenantId || '全局')}</td>
+          <td class="small dim">${esc(contact.userId || contact.businessId || '—')}</td>
+          <td><div class="cell-name">${contact.enabled ? pill('启用', 'success') : pill('停用', 'muted')}${flag && flag.getsKey ? '<span class="cell-sub">会收到密钥</span>' : ''}</div></td>
+          <td class="action-col">
+            <button class="icon-btn" type="button" title="编辑" data-action="emergency-contact-edit" data-id="${esc(contact.id)}">${iconSvg('edit', 14)}</button>
+            <button class="icon-btn" type="button" title="${contact.enabled ? '停用' : '启用'}" data-action="emergency-contact-toggle" data-id="${esc(contact.id)}" data-enabled="${contact.enabled ? '1' : '0'}">${contact.enabled ? iconSvg('pause', 14) : iconSvg('play', 14)}</button>
+            <button class="icon-btn danger" type="button" title="删除" data-action="emergency-contact-delete" data-id="${esc(contact.id)}" data-name="${esc(contact.name)}">${iconSvg('trash', 14)}</button>
+          </td>
+        </tr>`;
+      }).join('')}</tbody>
+    </table>
+  </div>`;
+}
+
+function emergencyEventsTable(em) {
+  const events = em.events || [];
+  if (events.length === 0) return `<p class="em-empty">暂无应急事件。可以用「演练」验证链路。</p>`;
+  return `<div class="table-wrap em-table-wrap">
+    <table class="table compact em-table">
+      <thead><tr><th>时间</th><th>类型</th><th>摘要</th><th>状态</th><th class="num">投递</th><th class="action-col">操作</th></tr></thead>
+      <tbody>${events.map((event) => `<tr>
+        <td class="nowrap small dim">${fmtTime(event.startedAt)}</td>
+        <td class="nowrap small">${esc(event.kind)}${event.triggerSource ? `<span class="cell-sub">${esc(event.triggerSource)}</span>` : ''}</td>
+        <td><div class="cell-name"><span class="name">${text(event.summary || '—')}</span><span class="cell-sub mono">${esc(event.id)}</span></div></td>
+        <td>${emergencyEventPill(event.status)}</td>
+        <td class="num">${fmtInt(event.delivered)}/${fmtInt(event.recipients)}${event.failed ? `<span class="em-failed">失败 ${fmtInt(event.failed)}</span>` : ''}</td>
+        <td class="action-col">${event.status === 'acked' ? '<span class="small dim">已确认</span>' : `<button class="btn btn-sm btn-ghost" type="button" data-action="emergency-ack" data-id="${esc(event.id)}">${iconSvg('check', 12)} 确认</button>`}</td>
+      </tr>`).join('')}</tbody>
+    </table>
+  </div>`;
+}
+
+function emergencyHtml(em) {
+  if (!em) {
+    return `<section class="card em-card"><div class="card-head"><div><h2 class="card-title">应急密钥（Break-glass）</h2><p class="card-hint">网关不可用时，自动把裸金属平台 API Key 发给管理员与关键用户</p></div></div>
+      <p class="note">应急通道未初始化。请确认使用 node src/main.mjs 启动（脚本/测试环境可能没有挂载该服务）。</p></section>`;
+  }
+  if (em.error) {
+    return `<section class="card em-card"><div class="card-head"><div><h2 class="card-title">应急密钥（Break-glass）</h2><p class="card-hint">网关不可用时，自动把裸金属平台 API Key 发给管理员与关键用户</p></div></div>
+      <p class="note">应急通道加载失败：${esc(em.error)}</p></section>`;
+  }
+  const network = em.network;
+  const lastEvent = em.lastEvent;
+  const watch = em.watch || {};
+  const cluster = em.cluster || {};
+  return `<section class="card em-card">
+    <div class="card-head">
+      <div>
+        <h2 class="card-title">${iconSvg('key', 15)} 应急密钥（Break-glass）</h2>
+        <p class="card-hint">业务进程崩溃、网关不可用时，自动通过 HTTP 邮件 API（SMTP 兜底）把裸金属平台 API Key 发给平台管理员与策略指定的关键用户</p>
+      </div>
+      <div class="card-actions">
+        ${emergencyChips(em)}
+      </div>
+    </div>
+
+    <div class="detail-grid em-overview">
+      ${detailItem('邮件通道', em.mail && em.mail.url ? `<span class="mono">${esc(em.mail.url)}</span>` : '<span class="dim">未配置 HTTP 邮件 API</span>')}
+      ${detailItem('SMTP 兜底', em.smtp && em.smtp.host ? `<span class="mono">${esc(em.smtp.host)}:${esc(em.smtp.port)}${em.smtp.secure ? ' · TLS' : ''}</span>` : '<span class="dim">未配置</span>')}
+      ${detailItem('收件人', `${fmtInt(em.contacts.total)} 个（管理员 ${fmtInt(em.contacts.admins)} · 关键用户 ${fmtInt(em.contacts.keyUsers)}${em.contacts.oncall ? ` · 值班 ${fmtInt(em.contacts.oncall)}` : ''}）`)}
+      ${detailItem('裸金属密钥', em.baremetal.keySet ? `<span class="mono">${esc(em.baremetal.keyMasked)}</span> <span class="dim">指纹 ${esc(em.baremetal.fingerprint || '—')}</span>` : '<span class="dim">未配置</span>')}
+      ${detailItem('主密钥', em.secrets.masterKeySource === 'none' ? '<span class="dim">未初始化（首次保存密钥时自动生成）</span>' : `${esc(em.secrets.masterKeySource)} · ${esc(em.secrets.masterKeyFingerprint || '—')}${em.secrets.masterKeyFile ? `<span class="dim"> （${esc(em.secrets.masterKeyFile)}）</span>` : ''}`)}
+      ${detailItem('联网探测', network ? `${network.online ? '<span style="color:#8bf3c9">可达</span>' : '<span style="color:#ffb3b6">不可达</span>'} <span class="dim">${esc(network.target || '')}${network.latencyMs !== null ? ` · ${fmtInt(network.latencyMs)}ms` : ''}</span>${network.error ? `<span class="dim"> · ${esc(network.error)}</span>` : ''}` : '<span class="dim">未探测</span>')}
+      ${detailItem('集群', `节点 ${esc(em.nodeId)} · 集群 ${esc(em.clusterId)}${cluster.leader ? ` · 发信节点 ${esc(cluster.leader.nodeId)}` : ' · 未选主'}${cluster.onlinePeers && cluster.onlinePeers.length ? ` · 可联网同伴 ${cluster.onlinePeers.length}` : ''}`)}
+      ${detailItem('自检', watch.lastCheckAt ? `${watch.lastResult && watch.lastResult.ok ? '<span style="color:#8bf3c9">健康</span>' : '<span style="color:#ffb3b6">异常</span>'} ${fmtTime(watch.lastCheckAt)} <span class="dim">连续失败 ${fmtInt(watch.consecutiveFailures)} 次</span>` : '<span class="dim">尚未运行（间隔 ' + Math.round((watch.intervalMs || 30000) / 1000) + 's）</span>')}
+    </div>
+
+    ${lastEvent ? `<p class="small dim em-last-event">最近事件：${emergencyEventPill(lastEvent.status)} <span class="mono">${esc(lastEvent.id)}</span> · ${fmtTime(lastEvent.startedAt)} · ${esc(lastEvent.summary || '')}${em.cooldownRemainingSeconds > 0 ? ` · 冷却期剩余 ${Math.ceil(em.cooldownRemainingSeconds / 60)} 分钟` : ''}</p>` : ''}
+
+    ${emergencyConfigForm(em)}
+
+    <div class="em-block">
+      <div class="em-block-head">
+        <div>
+          <h3 class="em-block-title">${iconSvg('entities', 14)} 应急联系人（特殊用户）</h3>
+          <p class="card-hint">平台管理员与策略指定的关键用户。支持逐条弹窗维护，也可下载 CSV 模板、线下填好后上传。</p>
+        </div>
+        <div class="row wrap gap-8">
+          <button class="btn btn-sm" type="button" data-action="emergency-contact-new">${iconSvg('plus', 13)} 新增联系人</button>
+          <button class="btn btn-sm" type="button" data-action="emergency-open-import">${iconSvg('download', 13)} 上传 CSV</button>
+          <button class="btn btn-sm btn-ghost" type="button" data-action="emergency-export">${iconSvg('download', 13)} 导出 CSV</button>
+          <button class="btn btn-sm btn-ghost" type="button" data-action="emergency-template">${iconSvg('download', 13)} 下载模板</button>
+        </div>
+      </div>
+      ${emergencyContactsTable(em)}
+    </div>
+
+    <div class="em-block">
+      <div class="em-block-head">
+        <div>
+          <h3 class="em-block-title">${iconSvg('logs', 14)} 最近应急事件</h3>
+          <p class="card-hint">每次触发、抑制、委派与确认都会落库，可作为应急演练与合规审计的证据。</p>
+        </div>
+      </div>
+      ${emergencyEventsTable(em)}
+    </div>
+
+    <p class="note em-note">
+      <strong>外部看门狗：</strong>网关进程本身崩溃时，进程内自检无法发信，需要在能出网的节点上常驻
+      <code>node scripts/emergency-watch.mjs --profile ${esc(state.profile || 'blank')} --once</code>（cron / systemd timer），
+      它会直接读数据库并调用同一套应急通道。<br />
+      <strong>联网要求：</strong>保存/启用前必须验证联网；集群里只要有一台能出网即可，其它节点会把事件委派给它。
+      纯内网环境可取消勾选「保存/启用前必须验证联网」。<br />
+      <strong>密钥安全：</strong>裸金属密钥与邮件 API Key 落库前用 AES-256-GCM 加密，主密钥来自
+      <code>SMART_GATE_EMERGENCY_SECRET</code> 或 data 目录下的 <code>emergency.key</code>，请随数据库一起备份。
+    </p>
+  </section>`;
+}
+
+function emergencyById(list, id) {
+  return (list || []).find((item) => item.id === id) || null;
+}
+
+function openEmergencyContactModal(id) {
+  const em = (CACHE.settings && CACHE.settings.emergency) || {};
+  const contacts = (em.contacts && em.contacts.items) || [];
+  const contact = id ? emergencyById(contacts, id) : null;
+  const editing = Boolean(contact);
+  const body = `<form data-form="emergency-contact" data-id="${esc(editing ? contact.id : '')}">
+    <div class="modal-head">
+      <div><div class="modal-title">${editing ? '编辑应急联系人' : '新增应急联系人'}</div>
+      <div class="modal-sub">平台管理员与关键用户都会收到应急告警；<b>告警邮件里是否附带密钥</b>由策略的 key_roles 决定</div></div>
+      <button type="button" class="icon-btn" data-modal-close aria-label="关闭">${iconSvg('close')}</button>
+    </div>
+    <div class="modal-body">
+      <div class="form-grid">
+        <label class="field"><span>姓名</span>
+          <input class="input" name="name" value="${esc(contact ? contact.name : '')}" placeholder="张运维" />
+        </label>
+        <label class="field"><span>邮箱（必填）</span>
+          <input class="input mono" name="email" type="email" value="${esc(contact ? contact.email : '')}" placeholder="ops@example.com" required />
+        </label>
+        <label class="field"><span>角色</span>
+          <select class="select" name="role">
+            ${['admin', 'key_user', 'oncall'].map((role) => `<option value="${role}"${(contact ? contact.role : 'key_user') === role ? ' selected' : ''}>${EMERGENCY_ROLE_META[role].label}</option>`).join('')}
+          </select>
+        </label>
+        <label class="field"><span>状态</span>
+          <select class="select" name="enabled">
+            <option value="1"${!contact || contact.enabled ? ' selected' : ''}>启用</option>
+            <option value="0"${contact && !contact.enabled ? ' selected' : ''}>停用</option>
+          </select>
+        </label>
+        <label class="field"><span>租户 ID（可选）</span>
+          <input class="input mono" name="tenantId" value="${esc(contact && contact.tenantId ? contact.tenantId : '')}" placeholder="t001" />
+        </label>
+        <label class="field"><span>用户 ID（可选）</span>
+          <input class="input mono" name="userId" value="${esc(contact && contact.userId ? contact.userId : '')}" placeholder="u001" />
+        </label>
+        <label class="field"><span>业务 ID（可选）</span>
+          <input class="input mono" name="businessId" value="${esc(contact && contact.businessId ? contact.businessId : '')}" placeholder="b001" />
+        </label>
+        <label class="field full"><span>备注</span>
+          <input class="input" name="note" value="${esc(contact && contact.note ? contact.note : '')}" placeholder="值班室 / 平台负责人 / 备份联系方式" />
+        </label>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button type="button" class="btn" data-modal-close>取消</button>
+      <button type="submit" class="btn btn-primary">${editing ? '保存修改' : '添加联系人'}</button>
+    </div>
+  </form>`;
+  openModal(body);
+}
+
+function emergencyImportReportHtml(report) {
+  if (!report) return '';
+  const errors = report.errors || [];
+  return `<div class="em-report">
+    <div class="em-report-counters">
+      <span>解析 ${fmtInt(report.parsed)} 行</span>
+      <span class="ok">新增 ${fmtInt(report.created)}</span>
+      <span class="warn">更新 ${fmtInt(report.updated)}</span>
+      <span class="dim">未变 ${fmtInt(report.unchanged)}</span>
+      ${report.mode === 'replace' ? `<span class="danger">删除 ${fmtInt(report.removed)}</span>` : ''}
+      <span class="${errors.length ? 'danger' : 'dim'}">错误 ${fmtInt(errors.length)}</span>
+      ${report.dryRun ? '<span class="pill pill-info no-dot">预览（未落库）</span>' : ''}
+    </div>
+    ${errors.length ? `<div class="em-report-errors">${errors.slice(0, 50).map((item) => `<div>第 ${fmtInt(item.line)} 行${item.email ? `（${esc(item.email)}）` : ''}：${esc(item.message)}</div>`).join('')}${errors.length > 50 ? `<div class="dim">还有 ${errors.length - 50} 条错误未展示</div>` : ''}</div>` : ''}
+  </div>`;
+}
+
+function openEmergencyImportModal() {
+  const body = `<div class="modal-head">
+      <div><div class="modal-title">上传应急联系人 CSV</div>
+      <div class="modal-sub">先「预览校验」确认无错误，再「确认导入」；表头支持中文（姓名/邮箱/角色/租户/用户/业务/启用/备注）</div></div>
+      <button type="button" class="icon-btn" data-modal-close aria-label="关闭">${iconSvg('close')}</button>
+    </div>
+    <div class="modal-body">
+      <div class="field"><span>选择 CSV 文件</span>
+        <input class="input" type="file" id="em-csv-file" accept=".csv,text/csv" />
+      </div>
+      <div class="field"><span>CSV 内容（可粘贴或由文件自动填入）</span>
+        <textarea class="textarea mono em-csv-text" id="em-csv-text" rows="8" placeholder="name,email,role,tenant_id,user_id,business_id,enabled,note&#10;张运维,ops@example.com,admin,,,,true,值班 A&#10;李关键,li@example.com,key_user,t001,u001,b001,true,业务负责人"></textarea>
+      </div>
+      <div class="row wrap gap-8">
+        <label class="field compact"><span>导入方式</span>
+          <select class="select" id="em-csv-mode">
+            <option value="merge">合并（保留未出现的联系人）</option>
+            <option value="replace">替换（先清空再导入）</option>
+          </select>
+        </label>
+        <button class="btn btn-sm" type="button" data-action="emergency-csv-preview">${iconSvg('search', 13)} 预览校验</button>
+        <button class="btn btn-sm btn-ghost" type="button" data-action="emergency-template">${iconSvg('download', 13)} 下载模板</button>
+      </div>
+      <div id="em-import-report">${emergencyImportReportHtml(null)}</div>
+      <p class="small dim">校验规则：邮箱必填且格式正确；角色只接受 admin / key_user / oncall（或中文「管理员 / 关键用户 / 值班」）；同一文件内邮箱不能重复；任何一行出错都不影响其它行导入。</p>
+    </div>
+    <div class="modal-foot">
+      <button type="button" class="btn" data-modal-close>取消</button>
+      <button type="button" class="btn btn-primary" data-action="emergency-csv-apply">确认导入</button>
+    </div>`;
+  openModal(body);
+}
+
+async function downloadEmergencyCsv(template = false) {
+  try {
+    const res = await fetch(`${API_BASE}/emergency/contacts.csv${template ? '?template=1' : ''}`, {
+      headers: { 'x-admin-token': state.token || '' },
+    });
+    if (res.status === 401) {
+      handleUnauthorized();
+      return;
+    }
+    if (!res.ok) {
+      let message = `下载失败（HTTP ${res.status}）`;
+      try {
+        const payload = await res.json();
+        if (payload && payload.error && payload.error.message) message = payload.error.message;
+      } catch {
+        /* ignore */
+      }
+      throw new ApiError(message, res.status, 'download_failed');
+    }
+    const blob = await res.blob();
+    const name = template ? 'emergency-contacts-template.csv' : `emergency-contacts-${dayStamp()}.csv`;
+    downloadBlob(blob, name);
+    toast(template ? '模板已开始下载' : '联系人 CSV 已开始下载', 'ok');
+  } catch (err) {
+    if (err.status !== 401) toast(err.message || '下载失败', 'error');
+  }
+}
+
+function emergencyCsvPayload() {
+  const area = document.getElementById('em-csv-text');
+  const modeSelect = document.getElementById('em-csv-mode');
+  const csv = area ? String(area.value || '') : '';
+  if (!csv.trim()) {
+    toast('请先选择 CSV 文件或粘贴内容', 'error');
+    return null;
+  }
+  return { csv, mode: modeSelect && modeSelect.value === 'replace' ? 'replace' : 'merge' };
+}
+
+async function submitEmergencyConfig(form) {
+  const fd = new FormData(form);
+  const patch = {
+    enabled: fd.get('enabled') === 'on' ? '1' : '0',
+    'mail.provider': String(fd.get('mail_provider') || 'custom'),
+    'mail.url': String(fd.get('mail_url') || '').trim(),
+    'mail.from': String(fd.get('mail_from') || '').trim(),
+    'mail.from_name': String(fd.get('mail_from_name') || '').trim(),
+    'mail.auth_header': String(fd.get('mail_auth_header') || '').trim(),
+    'mail.timeout_ms': Number(fd.get('mail_timeout_ms')) || 10000,
+    'mail.retries': Number(fd.get('mail_retries')) || 0,
+    'smtp.host': String(fd.get('smtp_host') || '').trim(),
+    'smtp.port': Number(fd.get('smtp_port')) || 465,
+    'smtp.user': String(fd.get('smtp_user') || '').trim(),
+    'smtp.from': String(fd.get('smtp_from') || '').trim(),
+    'baremetal.label': String(fd.get('baremetal_label') || '').trim() || '裸金属平台 API Key',
+    'policy.cooldown_minutes': Number(fd.get('policy_cooldown_minutes')),
+    'policy.unhealthy_failures': Number(fd.get('policy_unhealthy_failures')),
+    'policy.error_rate_threshold': Number(fd.get('policy_error_rate_threshold')),
+    'policy.min_samples': Number(fd.get('policy_min_samples')),
+    'policy.probe_url': String(fd.get('policy_probe_url') || '').trim(),
+    'policy.include_key': fd.get('policy_include_key') === 'on' ? '1' : '0',
+    'policy.require_network': fd.get('policy_require_network') === 'on' ? '1' : '0',
+    'policy.notify_recovery': fd.get('policy_notify_recovery') === 'on' ? '1' : '0',
+  };
+  const apiKey = String(fd.get('mail_api_key') || '').trim();
+  if (apiKey) patch['mail.api_key'] = apiKey;
+  const smtpPass = String(fd.get('smtp_pass') || '').trim();
+  if (smtpPass) patch['smtp.pass'] = smtpPass;
+  const baremetalKey = String(fd.get('baremetal_key') || '').trim();
+  if (baremetalKey) patch['baremetal.key'] = baremetalKey;
+
+  try {
+    const result = await api('/emergency', { method: 'PATCH', body: patch });
+    const status = result.status || {};
+    toast(status.enabled ? '应急配置已保存并启用' : '应急配置已保存（未启用）', 'ok');
+    if (status.network === null) toast('提示：本机尚未探测到联网状态，可点「检测联网」复查', 'ok');
+    await renderSettings();
+  } catch (err) {
+    if (err.status === 401) return;
+    if (err.code === 'emergency_offline') {
+      toast('保存被拒绝：本机无法访问邮件通道，且集群内没有可联网节点', 'error');
+      return;
+    }
+    toast(err.message, 'error');
+  }
+}
+
+async function submitEmergencyContact(form) {
+  const fd = new FormData(form);
+  const id = String(form.dataset.id || '').trim();
+  const payload = {
+    name: String(fd.get('name') || '').trim(),
+    email: String(fd.get('email') || '').trim(),
+    role: String(fd.get('role') || 'key_user'),
+    enabled: String(fd.get('enabled') || '1') === '1',
+    tenantId: String(fd.get('tenantId') || '').trim() || null,
+    userId: String(fd.get('userId') || '').trim() || null,
+    businessId: String(fd.get('businessId') || '').trim() || null,
+    note: String(fd.get('note') || '').trim() || null,
+  };
+  try {
+    if (id) await api(`/emergency/contacts/${encodeURIComponent(id)}`, { method: 'PATCH', body: payload });
+    else await api('/emergency/contacts', { method: 'POST', body: payload });
+    closeModal();
+    toast(id ? '联系人已更新' : '联系人已添加', 'ok');
+    await renderSettings();
+  } catch (err) {
+    if (err.status !== 401) toast(err.message, 'error');
+  }
+}
+
+async function runEmergencyAction(action, el) {
+  const data = el.dataset || {};
+  try {
+    if (action === 'emergency-probe') {
+      el.disabled = true;
+      const result = await api('/emergency/probe', { method: 'POST' });
+      const network = result.network || {};
+      toast(network.online ? `联网就绪：${network.via === 'smtp' ? 'SMTP' : 'HTTP'}${network.latencyMs !== null ? ` · ${network.latencyMs}ms` : ''}` : `本机无法访问邮件通道：${network.error || '未知原因'}`, network.online ? 'ok' : 'error');
+      await renderSettings();
+      return;
+    }
+    if (action === 'emergency-test') {
+      el.disabled = true;
+      const result = await api('/emergency/test', { method: 'POST', body: {} });
+      toast(result.delivered ? `测试邮件已发送（成功 ${result.delivered}，失败 ${result.failed}）` : `测试邮件未送达：${(result.event && result.event.status) || '未知'}`, result.delivered ? 'ok' : 'error');
+      await renderSettings();
+      return;
+    }
+    if (action === 'emergency-trigger') {
+      const ok = await confirmDialog({
+        title: '演练：真实发送应急告警',
+        message: '将按当前策略向所有应急联系人真实发送邮件，并按 include_key 决定是否附带裸金属 API Key。确认演练？',
+        confirmText: '开始演练',
+      });
+      if (!ok) return;
+      el.disabled = true;
+      const result = await api('/emergency/trigger', { method: 'POST', body: { includeKey: true } });
+      toast(result.suppressed ? `演练被冷却期抑制（${result.cooldownRemainingSeconds || 0}s 后可再试）` : `演练完成：成功 ${result.delivered || 0}，失败 ${result.failed || 0}${result.delegated ? `，已委派 ${result.node}` : ''}`, 'ok');
+      await renderSettings();
+      return;
+    }
+    if (action === 'emergency-clear-key') {
+      const ok = await confirmDialog({
+        title: '清空已存密钥',
+        message: '将清空数据库中的裸金属平台 API Key、邮件 API Key 与 SMTP 口令（.env 中的值不受影响）。确认清空？',
+        confirmText: '清空',
+      });
+      if (!ok) return;
+      await api('/emergency', { method: 'PATCH', body: { 'baremetal.key': '', 'mail.api_key': '', 'smtp.pass': '' } });
+      toast('已清空数据库中的密钥', 'ok');
+      await renderSettings();
+      return;
+    }
+    if (action === 'emergency-contact-new') {
+      openEmergencyContactModal(null);
+      return;
+    }
+    if (action === 'emergency-contact-edit') {
+      openEmergencyContactModal(data.id);
+      return;
+    }
+    if (action === 'emergency-contact-toggle') {
+      const enabled = data.enabled === '1';
+      const em = (CACHE.settings && CACHE.settings.emergency) || {};
+      const contact = emergencyById((em.contacts && em.contacts.items) || [], data.id);
+      if (!contact) return;
+      await api(`/emergency/contacts/${encodeURIComponent(data.id)}`, {
+        method: 'PATCH',
+        body: { enabled: !enabled },
+      });
+      toast(enabled ? '联系人已停用' : '联系人已启用', 'ok');
+      await renderSettings();
+      return;
+    }
+    if (action === 'emergency-contact-delete') {
+      const ok = await confirmDialog({
+        title: '删除应急联系人',
+        message: `删除「${data.name || data.id}」后不会再收到应急告警。确认删除？`,
+        confirmText: '删除',
+      });
+      if (!ok) return;
+      await api(`/emergency/contacts/${encodeURIComponent(data.id)}`, { method: 'DELETE' });
+      toast('联系人已删除', 'ok');
+      await renderSettings();
+      return;
+    }
+    if (action === 'emergency-open-import') {
+      openEmergencyImportModal();
+      return;
+    }
+    if (action === 'emergency-template') {
+      await downloadEmergencyCsv(true);
+      return;
+    }
+    if (action === 'emergency-export') {
+      await downloadEmergencyCsv(false);
+      return;
+    }
+    if (action === 'emergency-csv-preview') {
+      const payload = emergencyCsvPayload();
+      if (!payload) return;
+      const result = await api('/emergency/contacts/import', {
+        method: 'POST',
+        body: { csv: payload.csv, mode: payload.mode, dryRun: true },
+      });
+      const box = document.getElementById('em-import-report');
+      if (box) box.innerHTML = emergencyImportReportHtml(result.report);
+      const errors = (result.report.errors || []).length;
+      toast(errors ? `校验完成：${result.report.created} 条可新增，${errors} 条错误` : `校验通过：可新增 ${result.report.created} 条、更新 ${result.report.updated} 条`, errors ? 'error' : 'ok');
+      return;
+    }
+    if (action === 'emergency-csv-apply') {
+      const payload = emergencyCsvPayload();
+      if (!payload) return;
+      if (payload.mode === 'replace') {
+        const ok = await confirmDialog({
+          title: '替换全部联系人',
+          message: '替换模式会先删除现有全部应急联系人，再按 CSV 重建。确认导入？',
+          confirmText: '替换导入',
+        });
+        if (!ok) return;
+      }
+      const result = await api('/emergency/contacts/import', {
+        method: 'POST',
+        body: { csv: payload.csv, mode: payload.mode, dryRun: false },
+      });
+      closeModal();
+      const report = result.report || {};
+      toast(`导入完成：新增 ${report.created || 0}、更新 ${report.updated || 0}、删除 ${report.removed || 0}、错误 ${(report.errors || []).length}`, (report.errors || []).length ? 'error' : 'ok');
+      await renderSettings();
+      return;
+    }
+    if (action === 'emergency-ack') {
+      await api(`/emergency/events/${encodeURIComponent(data.id)}/ack`, { method: 'POST' });
+      toast('事件已确认', 'ok');
+      await renderSettings();
+    }
+  } catch (err) {
+    if (err.status !== 401) toast(err.message, 'error');
+  } finally {
+    if (el && el.disabled && ['emergency-probe', 'emergency-test', 'emergency-trigger'].includes(action)) {
+      el.disabled = false;
+    }
+  }
+}
+
 function settingsHtml(d) {
   const cfg = d.config || {};
   const server = cfg.server || {};
@@ -4361,6 +5011,7 @@ function settingsHtml(d) {
   const warnings = cfg.warnings || [];
   const settings = d.settings || {};
   const clock = d.clock || {};
+  const emergency = d.emergency || null;
   const offset = num(clock.offsetMinutes);
 
   return [
@@ -4397,6 +5048,7 @@ function settingsHtml(d) {
         <p class="small dim">规则：网关当天 &gt; 密钥有效日期才失效，到期日当天仍可用；自助邀请码仍按精确 24 小时。偏差只影响有效期判断与展示，不改写流水时间戳。</p>
       </form>
     </section>`,
+    emergencyHtml(emergency),
     warnings.length
       ? `<section class="card"><div class="card-head"><div><h2 class="card-title">配置告警</h2><p class="card-hint">启动时检测到的风险项</p></div></div>
         <div class="warn-list">${warnings.map((w) => `<div class="warn-item">${iconSvg('alert', 15)}<span>${esc(w)}</span></div>`).join('')}</div></section>`
@@ -4476,7 +5128,18 @@ function settingsHtml(d) {
 async function renderSettings() {
   await runPage('settings', {
     skeleton: () => skeletonPage({ kpis: 0, rows: 8 }),
-    load: () => api('/settings'),
+    load: async () => {
+      const data = await api('/settings');
+      let emergency = null;
+      try {
+        emergency = await api('/emergency');
+      } catch (err) {
+        // 应急通道故障不应该让整个设置页打不开
+        if (err.status === 401) throw err;
+        emergency = { error: err.message };
+      }
+      return { ...data, emergency };
+    },
     render: (d) => setMain(settingsHtml(d)),
   });
 }
@@ -4569,6 +5232,10 @@ function closeDrawer() {
 /* ------------------------------ 事件处理 ------------------------------ */
 async function handleMainAction(action, el) {
   const data = el.dataset || {};
+  if (String(action).startsWith('emergency-')) {
+    await runEmergencyAction(action, el);
+    return;
+  }
   switch (action) {
     case 'retry':
       await PAGES[state.route].render({ force: true });
@@ -5124,6 +5791,14 @@ async function handleFormSubmit(event) {
       await renderSettings();
       return;
     }
+    if (type === 'emergency-config') {
+      await submitEmergencyConfig(form);
+      return;
+    }
+    if (type === 'emergency-contact') {
+      await submitEmergencyContact(form);
+      return;
+    }
     if (type === 'model') {
       await submitModelForm(form);
       return;
@@ -5397,6 +6072,22 @@ modalRoot.addEventListener('click', (event) => {
   }
   const copyBtn = event.target.closest('[data-copy]');
   if (copyBtn) copyText(copyBtn.dataset.copy, '已复制到剪贴板');
+});
+
+// CSV 文件选择后自动填入文本域：既支持上传，也支持直接粘贴
+modalRoot.addEventListener('change', async (event) => {
+  const input = event.target.closest('#em-csv-file');
+  if (!input) return;
+  const file = input.files && input.files[0];
+  if (!file) return;
+  try {
+    const text = await file.text();
+    const area = document.getElementById('em-csv-text');
+    if (area) area.value = text;
+    toast(`已读取 ${file.name}（${Math.max(1, Math.round(file.size / 1024))} KB），请先预览校验`, 'ok');
+  } catch (err) {
+    toast(`读取文件失败：${err.message}`, 'error');
+  }
 });
 
 drawerRoot.addEventListener('click', (event) => {

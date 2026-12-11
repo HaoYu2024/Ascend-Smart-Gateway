@@ -102,15 +102,21 @@ export class EmergencyService {
 
   /* ------------------------------ 密钥与配置 ------------------------------ */
 
-  masterKey() {
-    if (!this.masterKeyCache) {
-      this.masterKeyCache = resolveMasterKey({
-        secret: this.emergencyConfig.secret,
-        dataDir: this.dataDir,
-        keyFile: this.emergencyConfig.keyFile,
-      });
-    }
-    return this.masterKeyCache;
+  masterKey({ create = true } = {}) {
+    if (this.masterKeyCache && this.masterKeyCache.key) return this.masterKeyCache;
+    const resolved = resolveMasterKey({
+      secret: this.emergencyConfig.secret,
+      dataDir: this.dataDir,
+      keyFile: this.emergencyConfig.keyFile,
+      create,
+    });
+    if (resolved.key) this.masterKeyCache = resolved;
+    return resolved;
+  }
+
+  /** 状态展示用：只读探测主密钥，不自动生成文件 */
+  masterKeyInfo() {
+    return this.masterKey({ create: false });
   }
 
   /** DB 里存的是 enc:v1:…；明文（老数据/手工插入）原样返回 */
@@ -973,7 +979,7 @@ export class EmergencyService {
     const contacts = this.store.listEmergencyContacts({ limit: 1000 });
     const targets = this.recipients();
     const events = this.store.listEmergencyEvents({ limit: 10 });
-    const master = this.masterKey();
+    const master = this.masterKeyInfo();
     const lastEvent = events[0] || null;
     const cooldownRemainingSeconds = lastEvent && eff.policy.cooldownMinutes > 0
       ? Math.max(0, eff.policy.cooldownMinutes * 60 - Math.round((this.now() - Date.parse(lastEvent.startedAt)) / 1000))
@@ -1053,7 +1059,7 @@ export class EmergencyService {
       secrets: {
         masterKeySource: master.source,
         masterKeyFile: master.file,
-        masterKeyFingerprint: fingerprint(master.key.toString('hex')),
+        masterKeyFingerprint: master.key ? fingerprint(master.key.toString('hex')) : null,
       },
       server: {
         publicUrl: this.config?.server?.publicUrl || '',

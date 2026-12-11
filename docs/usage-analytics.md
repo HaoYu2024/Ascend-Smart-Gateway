@@ -48,6 +48,7 @@ WHERE created_at ∈ [from, to) AND 各维度过滤
 * **空桶补齐**：桶数 ≤ 400 时补齐没有调用的时间桶，否则折线会把相隔几小时的两段连成一条直线；超过 400 不补，避免响应体膨胀。
 * **点数上限 1500**：`14d × 1m` 会规划出两万个点，后端自动合并到 ≤1500 并在 `notes` 里说明实际生效的粒度。
 * **失败口径**与请求流水一致：`error / timeout / upstream_error` 计为失败，`cancelled` 单独计数，不混进成功率。
+* **Top N 的截断口径跟随排序开关**：页面切到"按请求数"，后端就用 `ORDER BY count(*) DESC` 取前 N，而不是把 Token 前 N 重排一遍（否则请求量大但单次 Token 少的分组会被漏掉）。
 
 ## 3. 接口
 
@@ -61,6 +62,7 @@ GET /admin/api/usage
 | `group_by` | `business` / `model` / `tenant` / `user` / `service` / `server` / `endpoint` / `deployment` |
 | `bucket` | 时间粒度：`auto`（默认）、`1m`…`30m`、`1h`、`6h`、`1d`；非法值 400 `invalid_bucket` |
 | `path` | `logs`（默认，原始流水）/ `aggregate`（小时/天聚合表，快但只有小时级、无分位） |
+| `sort` | 分组 Top N 的截断口径：`tokens`（默认）/ `requests` |
 | `limit` | 分组 Top N，默认 20，上限 200 |
 | `source` | 数据源 ID（`config.data_sources`），缺省用默认源 |
 | `tenant_id` / `user_id` / `business_id` / `model_id` / `service_id` / `server_id` / `endpoint_id` | 维度过滤 |

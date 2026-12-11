@@ -132,6 +132,7 @@ export function createRemoteAdapter({ entry }) {
         group_by: params.groupBy,
         bucket: params.bucket,
         path: params.path,
+        sort: params.sortBy,
         dimensions: params.dimensions,
         limit: params.limit,
         offset: params.offset,

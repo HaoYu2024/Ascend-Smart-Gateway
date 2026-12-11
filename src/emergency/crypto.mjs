@@ -54,10 +54,11 @@ export function keyFingerprint(key) {
 
 /**
  * 解析主密钥。
- * @param {{secret?: string, dataDir?: string, keyFile?: string}} options
- * @returns {{key: Buffer, source: 'env'|'key-file'|'generated', file: string|null}}
+ * @param {{secret?: string, dataDir?: string, keyFile?: string, create?: boolean}} options
+ *   create=false 时只读取、不自动生成（状态查询用，避免"只看一眼设置页"就往数据目录写文件）
+ * @returns {{key: Buffer|null, source: 'env'|'key-file'|'generated'|'none', file: string|null}}
  */
-export function resolveMasterKey({ secret, dataDir, keyFile } = {}) {
+export function resolveMasterKey({ secret, dataDir, keyFile, create = true } = {}) {
   const fromEnv = normalizeKeyMaterial(secret);
   if (fromEnv) return { key: fromEnv, source: 'env', file: null };
 
@@ -69,6 +70,8 @@ export function resolveMasterKey({ secret, dataDir, keyFile } = {}) {
     // 文件损坏时按"重新生成"处理，但要留痕，避免静默丢弃历史密文
     log.warn('应急主密钥文件无法解析，将重新生成（已存密文需重新录入）', { file });
   }
+
+  if (!create) return { key: null, source: 'none', file };
 
   const generated = randomBytes(KEY_BYTES);
   try {

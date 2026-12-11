@@ -1,9 +1,9 @@
-# 昇腾智能网关 · Ascend Smart Gateway
+﻿# 昇腾智能网关 · Ascend Smart Gateway
 
-[![version](https://img.shields.io/badge/version-V0.13.3-2ea44f.svg?style=flat-square)](#14-文档索引)
-[![tests](https://img.shields.io/badge/tests-188%20passed-2ea44f.svg?style=flat-square)](#12-二次开发)
+[![version](https://img.shields.io/badge/version-V0.13.3-2ea44f.svg?style=flat-square)](#15-文档索引)
+[![tests](https://img.shields.io/badge/tests-220%20passed-2ea44f.svg?style=flat-square)](#13-二次开发)
 [![security](https://img.shields.io/badge/security-38%20passed-2ea44f.svg?style=flat-square)](#10-安全)
-[![npm deps](https://img.shields.io/badge/npm%20deps-0-blue.svg?style=flat-square)](#12-二次开发)
+[![npm deps](https://img.shields.io/badge/npm%20deps-0-blue.svg?style=flat-square)](#13-二次开发)
 [![node](https://img.shields.io/badge/node-22%20bundled-339933.svg?style=flat-square)](#2-30-秒跑起来)
 
 > 给 AI 推理算力装一块「电表」和「入口」：谁在用、用在哪个业务、花了多少 Token、服务质量如何——
@@ -27,11 +27,13 @@
 8. [超参数怎么配](#8-超参数怎么配)
 9. [能扛多少人](#9-能扛多少人)
 10. [安全](#10-安全)
-11. [日常运维](#11-日常运维)
-12. [二次开发](#12-二次开发)
-13. [交付与打包](#13-交付与打包)
-14. [文档索引](#14-文档索引)
-15. [常见问题](#15-常见问题)
+11. [应急密钥（Break-glass）](#11-应急密钥break-glass)
+12. [日常运维](#12-日常运维)
+13. [二次开发](#13-二次开发)
+14. [交付与打包](#14-交付与打包)
+15. [文档索引](#15-文档索引)
+16. [常见问题](#16-常见问题)
+17. [版权、使用许可与免责声明](#17-版权使用许可与免责声明)
 
 ---
 
@@ -424,7 +426,7 @@ V0.11 修复的实际问题：
 
 ---
 
-## 11. 日常运维
+## 12. 日常运维
 
 ```powershell
 # 健康与就绪（readyz 含在途请求数）
@@ -444,7 +446,7 @@ Invoke-RestMethod http://127.0.0.1:3333/readyz
 
 ---
 
-## 12. 二次开发
+## 13. 二次开发
 
 技术栈刻意保持简单：**Node.js 内置模块 + SQLite + 原生前端**，零 npm 依赖，无需构建。
 
@@ -471,7 +473,7 @@ src/
 
 ---
 
-## 13. 交付与打包
+## 14. 交付与打包
 
 ```powershell
 # 源码包（约 2MB，不含密钥）
@@ -502,7 +504,7 @@ Docker 部署：`docker/docker-compose.local.yml`、`docker/docker-compose.blank
 
 ---
 
-## 14. 文档索引
+## 15. 文档索引
 
 | 文档 | 内容 |
 |---|---|
@@ -522,7 +524,7 @@ Docker 部署：`docker/docker-compose.local.yml`、`docker/docker-compose.blank
 
 ---
 
-## 15. 常见问题
+## 16. 常见问题
 
 **Q：需要给每台 NPU 服务器装东西吗？**
 不用。网关在 CPU 侧，通过 API 转发接入；深度监控（引擎/NPU 指标）是可选项。
@@ -545,3 +547,13 @@ Docker 部署：`docker/docker-compose.local.yml`、`docker/docker-compose.blank
 轮换令牌：停服务 → 删除 `data/<profile>/admin-token.txt` → 重启（自动生成）。
 **Q：为什么交付包里没有 `.env`？**
 安全要求。首次启动会提示密钥缺失，复制 `.env.example` 填写即可。
+
+---
+
+## 17. 版权、使用许可与免责声明
+
+Copyright © 2026 昇腾智能网关项目贡献者。项目源码可供查看、学习、修改和二次开发；使用、复制、修改或再发布须遵守仓库根目录 [`LICENSE.md`](LICENSE.md) 中的自定义许可。许可仅允许非商业用途；未经版权持有人事先书面许可，不得将本项目或其衍生版本用于商业目的、商业部署、收费服务或销售。
+
+本项目按“现状”提供，不提供任何明示或默示保证。使用者须自行评估、测试并承担部署和使用风险。在适用法律允许的最大范围内，项目贡献者不对因使用、无法使用或部署本项目造成的业务中断、数据丢失、信息泄露、利润损失或其他直接及间接损失承担责任。该条款不排除适用法律规定不得排除或限制的责任。
+
+本项目依赖的第三方软件、模型及服务各自适用其原有许可和条款；本项目许可不替代这些许可或条款。

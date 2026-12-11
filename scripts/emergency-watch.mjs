@@ -164,8 +164,8 @@ async function main() {
     state.checks += 1;
     const gateway = await probeGateway(gatewayUrl, config.emergency.policy.probeTimeoutMs);
     const health = await emergency.healthCheck({ gatewayProbeUrl: gateway.target });
-    const reasons = [...health.reasons];
-    if (!gateway.ok) reasons.unshift('gateway');
+    // healthCheck 已把网关探测算作一项 check；这里只做去重，避免出现 "gateway, gateway"
+    const reasons = [...new Set([...health.reasons, ...(gateway.ok ? [] : ['gateway'])])];
 
     const result = {
       at: isoNow(),

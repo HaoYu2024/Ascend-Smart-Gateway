@@ -206,9 +206,11 @@ async function dispatch(ctx, req, res, url, sub, actor) {
       win,
       filters,
       groupBy: q.get('group_by') || 'business',
-      // bucket 是时间粒度（5m / 1h / 1d / auto）；path 是取数路径（logs / aggregate）
+      // bucket 是时间粒度（5m / 1h / 1d / auto）；path 是取数路径（logs / aggregate）；
+      // sort 决定分组 Top N 按什么指标截断（tokens / requests）
       bucket: q.get('bucket') || undefined,
       path: q.get('path') || undefined,
+      sortBy: q.get('sort') || undefined,
       limit: normalizeLimit(q.get('limit'), { fallback: 20, max: 200 }),
     });
     sendJson(res, 200, {

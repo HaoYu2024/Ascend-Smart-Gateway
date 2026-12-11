@@ -114,10 +114,11 @@ export function buildOverview({ store, win, filters = {} }) {
  * 用行求和当合计会让"合计 Token"比真实值小，而且成功率也会跟着失真。
  */
 export function buildUsage({
-  store, win, filters = {}, groupBy = 'business', limit = 20, requestedBucket, path = 'logs',
+  store, win, filters = {}, groupBy = 'business', limit = 20, requestedBucket, path = 'logs', sortBy = 'tokens',
 }) {
   const granularity = resolveBucket(win.spanMs, requestedBucket);
   const usedPath = String(path || 'logs').toLowerCase() === 'aggregate' ? 'aggregate' : 'logs';
+  const sort = sortBy === 'requests' ? 'requests' : 'tokens';
   const maxRows = Math.min(Math.max(Number(limit) || 20, 1), 200);
   const base = {
     window: {
@@ -130,12 +131,13 @@ export function buildUsage({
     groupBy,
     filters,
     path: usedPath,
+    sortBy: sort,
     options: buildOptions({ store }),
     generatedAt: isoNow(),
   };
 
   if (usedPath === 'aggregate') return buildUsageFromAggregate({ store, ...base, win, filters, groupBy, limit: maxRows });
-  return buildUsageFromLogs({ store, ...base, win, filters, groupBy, limit: maxRows });
+  return buildUsageFromLogs({ store, ...base, win, filters, groupBy, limit: maxRows, sortBy: sort });
 }
 
 /** 曲线上限：超过这个点数浏览器画不清也画不动，宁可自动合并粒度并在页面上说明 */
@@ -150,7 +152,7 @@ function labelForSeconds(seconds) {
   return `${value}s`;
 }
 
-function buildUsageFromLogs({ store, win, filters, groupBy, limit, window: windowInfo, ...rest }) {
+function buildUsageFromLogs({ store, win, filters, groupBy, limit, sortBy = 'tokens', window: windowInfo, ...rest }) {
   const notes = [];
   let window = windowInfo;
   let report = store.usageReport({
@@ -159,6 +161,7 @@ function buildUsageFromLogs({ store, win, filters, groupBy, limit, window: windo
     groupBy,
     bucketSeconds: window.bucketSeconds,
     limit,
+    sortBy,
     includePercentiles: true,
     ...filters,
   });
@@ -179,6 +182,7 @@ function buildUsageFromLogs({ store, win, filters, groupBy, limit, window: windo
         groupBy,
         bucketSeconds: coarser,
         limit,
+        sortBy,
         includePercentiles: true,
         ...filters,
       });
@@ -215,6 +219,7 @@ function buildUsageFromLogs({ store, win, filters, groupBy, limit, window: windo
     groupBy,
     filters,
     path: 'logs',
+    sortBy,
     rows: report.rows,
     series: report.series,
     totals,
@@ -230,9 +235,13 @@ function buildUsageFromLogs({ store, win, filters, groupBy, limit, window: windo
  * 聚合表路径（显式 `path=aggregate`）。
  * 聚合表没有分位与分钟级粒度，返回的分位字段是 `null`/0，前端显示"无样本"而不是 0。
  */
-function buildUsageFromAggregate({ store, win, filters, groupBy, limit, window: windowInfo, ...rest }) {
+function buildUsageFromAggregate({ store, win, filters, groupBy, limit, sortBy = 'tokens', window: windowInfo, ...rest }) {
   const bucket = windowInfo.bucketSeconds >= 86_400 ? 'day' : 'hour';
-  const rows = store.usageBreakdown({ from: win.from, to: win.to, groupBy, limit, ...filters });
+  const rawRows = store.usageBreakdown({ from: win.from, to: win.to, groupBy, limit, ...filters });
+  // 聚合表路径的排序只影响"这批 Top N 内部"的顺序（Top N 本身由 SQL 按请求数截断）
+  const rows = sortBy === 'requests'
+    ? [...rawRows].sort((a, b) => (b.requests || 0) - (a.requests || 0))
+    : [...rawRows].sort((a, b) => (b.totalTokens || 0) - (a.totalTokens || 0));
   const series = store.usageSeries({ from: win.from, to: win.to, bucket, fallbackToRaw: false, ...filters });
   const totals = {
     requests: 0,
@@ -285,6 +294,7 @@ function buildUsageFromAggregate({ store, win, filters, groupBy, limit, window: 
     groupBy,
     filters,
     path: 'aggregate',
+    sortBy,
     rows,
     series,
     totals,

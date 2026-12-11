@@ -247,6 +247,7 @@ Invoke-RestMethod "$B/admin/api/usage?window=24h&group_by=business&bucket=1h&lim
 # 8 个 group_by：business/model/tenant/user/service/server/endpoint/deployment
 # bucket：auto|1m|5m|15m|30m|1h|6h|1d（桶数>400 不补空桶；计划点数>1500 自动合并并在 notes 说明）
 # path=logs（默认，原始流水）| path=aggregate（小时/天聚合表，快，但只有小时级且无分位）
+# sort=tokens（默认）| requests：决定分组 Top N 按哪个指标截断
 # 过滤：tenant_id/user_id/business_id/model_id/service_id/server_id/endpoint_id/status；source=<数据源 id>
 ```
 
