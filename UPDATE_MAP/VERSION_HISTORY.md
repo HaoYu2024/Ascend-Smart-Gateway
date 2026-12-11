@@ -1,3 +1,17 @@
+## 0.14.0 · 调测沙盒（Debug Sandbox）
+
+- 背景：排障仍然靠猜——"这个租户为什么调不通""首字慢在网关还是引擎""协议转换对不对""自动 Batch 值不值得做"。新增沙盒：以任意租户/用户/业务身份向任意模型发一次真实请求，同时拿到回答、usage、性能与逐阶段轨迹；页面可调，代码也可调；不写业务流水，因此可以长期开在交付版里。
+- 内核（`src/debug/`）：`catalog.mjs` 场景注册与参数契约（text/textarea/number/boolean/select/model/endpoint/service/json，未知参数/必填/越界一律 400）；`executor.mjs` 复用 upstream/observe/convert/sse，采集 TTFB/TTFT/端到端/tok-s，超时与取消串联、请求头脱敏；`run.mjs` 阶段时间线与 `chat()`；`sandbox.mjs` 身份解析、模型可见性、运行编排、历史与授权；`auth.mjs` 三种 actor。
+- 场景：`chat`（流式/非流式/重复采样）、`protocol-convert`（纯转换或真实调用）、`route-preview`（不写库、不推进轮询的路由预演，含 session id 与上游报文）、`batch`（批/窗口/并发 → 吞吐与分位时延）、`endpoint-probe`、`service-probe`。
+- 鉴权：平台管理员令牌可跨租户；租户管理者限本租户；API Key 需显式授权（`api_keys.debug_enabled`，页面「授权用户」开关，立即生效、可回收、写审计）；`debug.enabled=false` 时全部 503。
+- 数据：迁移 v9 新增 `debug_runs`（入参/结果/轨迹/性能 JSON + 便于排序的标量列）与 `api_keys.debug_enabled`；按 `debug.retention_days` 清理；`store_content` 控制是否保存正文；与 `request_logs`/聚合表完全隔离。
+- 接口：`/admin/api/debug/catalog`、`/run`、`/run/stream`（SSE：start/stage/delta/first-token/note/result/error/done）、`/runs*`、`/stats`、`/authorizations`。
+- 代码调测：进程内 `createSandbox` / `executeChat`、零依赖 HTTP SDK `createDebugClient`（含 `stream()` 异步迭代）、`scripts/debug.mjs` CLI（`--list/--scenario/--history/--stats/--grant/--json`，退出码 0/1/2）。
+- 看板：新增「系统 → 调测沙盒」页——身份/模型/端点选择、分组场景与**声明驱动的动态表单**、流式结果、结果/性能/轨迹/原始报文四页签、阶段耗时条、历史表格与详情抽屉、授权用户表格；新增 `resultKind` 渲染器注册表，新场景前端零改动；静态资源版本号升到 `?v=0.14.0`。
+- 配置：`config/gateway.{local,blank,perf}.yaml` 新增 `debug:` 段；`/admin/api/settings` 回显；启动横幅打印调测状态与授权 Key 数。
+- 测试：新增 `tests/debug.test.mjs`（16 项：三种鉴权、跨租户拒绝、开关关闭、六类场景、SSE 事件序列、参数/身份校验、历史分页/隔离/删除、授权/回收、审计、不写业务流水），全套 **237 / 237** 通过；无头 Chrome 走通 6 个场景与历史抽屉，1024/1600 无溢出、无控制台异常。
+- 文档：`docs/debug.md`（架构/场景/接口/代码调测/扩展/口径/安全）、`docs/api.md` §3.8、`docs/v0.14.md`、README §5/§13、SKILL.md §6.2/§6.3。
+
 ## 0.13.4 · 应急密钥（Break-glass）
 
 - 背景：Python 业务崩溃、网关进程挂掉时，看板打不开、值班人员手里也没有裸金属平台凭据。新增一条不依赖业务进程的应急通道：崩溃后自动把裸金属平台 API Key 发给平台管理员与策略指定的关键用户。
@@ -82,15 +96,19 @@
 |---|---|---|---|
 | 0.13 | 可观测与性能基线 | 计划 | [plans/v0.13-observability.md](plans/v0.13-observability.md) |
 | 0.14 | 单实例吞吐（去阻塞 + 多核） | 计划 | [plans/v0.14-throughput.md](plans/v0.14-throughput.md) |
-| 0.15 | 分布式数据面（PG + Redis + 无状态） | 计划 | [plans/v0.15-distributed.md](plans/v0.15-distributed.md) |
-| 0.16 | 高可用（心跳 / 摘除 / 演练） | 计划 | [plans/v0.16-high-availability.md](plans/v0.16-high-availability.md) |
-| 0.17 | 容量运营与成本 | 计划 | 见 ROADMAP §1 |
-| 0.18+ | 运行时演进（Rust 数据面，门控） | 待评估 | [research/adr-001-runtime-choice.md](research/adr-001-runtime-choice.md) |
+| 0.15 | 一致性与分布式数据面（A 线借壳项 + B 线 PG/Redis/无状态） | 计划 | [plans/v0.15-distributed.md](plans/v0.15-distributed.md) |
+| 0.16 | 智能调度基建（场景/标签、策略中心、B1 合批） | 计划 | [plans/v0.16-policy-and-metadata.md](plans/v0.16-policy-and-metadata.md) |
+| 0.17 | 批次打包与图友好（B2） | 待设计 | 见 [v0.16 计划](plans/v0.16-policy-and-metadata.md) §12 |
+| 0.18 | 自适应调度（按场景 SLA 选路） | 待设计 | 见 [v0.16 计划](plans/v0.16-policy-and-metadata.md) §12 |
 | 0.20 | 自主纳管（设备/容器/服务发现，L0–L3） | 计划 | [plans/v0.20-autonomous-onboarding.md](plans/v0.20-autonomous-onboarding.md) |
 | 0.21 | 容错与路由治理（重试/熔断/Fallback/路由优先级） | 计划 | [plans/v0.21-fault-tolerance.md](plans/v0.21-fault-tolerance.md) |
+| 0.26 | 高可用（心跳 / 摘除 / 演练，原 0.16） | 计划 | [plans/v0.26-high-availability.md](plans/v0.26-high-availability.md) |
+| 0.27 | 容量运营与成本（原 0.17） | 计划 | 见 ROADMAP §1 |
+| 0.28+ | 运行时演进（Rust 数据面，门控，原 0.18） | 待评估 | [research/adr-001-runtime-choice.md](research/adr-001-runtime-choice.md) |
 
 规划背景（一句话）：现有单节点可支撑约 1,000 人，但高压力下时延会因"单事件循环 + 同步 SQLite 写 + 单核"而上升；
-继续扩容需要先优化热路径，再做多实例与心跳高可用；纳管范围则从"人工登记"走向"可发现、可审批"（0.20）；
+继续扩容需要先优化热路径，再做**流量策略**（0.16–0.18：场景/标签 → 合批 → 自适应）与**多实例/高可用**（0.15 B、0.26）；
+纳管范围则从"人工登记"走向"可发现、可审批"（0.20）；
 故障切换从"摘除端点"走向"分类重试 + 熔断 + 显式 Fallback + 可解释路由"（0.21）。
 详见 [README.md](README.md) §0。
 

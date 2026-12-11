@@ -434,6 +434,56 @@ const MIGRATIONS = [
     updated_at text not null
   );
   `,
+  // v9 —— 调测沙盒：场景运行记录 + API Key 调测授权
+  //
+  // 调测请求是"真实的上游调用"，但不是业务流水：它不进 request_logs / 聚合表，
+  // 否则一次压测式调测就能污染成功率与分位时延。运行记录独立成表，按保留期清理。
+  //   debug_runs   一次调测的入参、结果、耗时轨迹与性能指标（JSON 文本）
+  //   api_keys.debug_enabled  允许"授权用户"用自己的 Key 走调测接口（默认关闭）
+  `
+  alter table api_keys add column debug_enabled integer not null default 0;
+  create index if not exists idx_keys_debug on api_keys(debug_enabled);
+
+  create table if not exists debug_runs (
+    id text primary key,
+    scenario_id text not null,
+    scenario_title text,
+    scenario_group text,
+    status text not null default 'success',
+    actor text,
+    actor_role text,
+    actor_scope text,
+    via text,
+    tenant_id text,
+    user_id text,
+    business_id text,
+    api_key_id text,
+    model_id text,
+    actual_model_id text,
+    endpoint_id text,
+    server_id text,
+    stream integer not null default 0,
+    protocol text,
+    upstream_protocol text,
+    params text,
+    output text,
+    trace text,
+    perf text,
+    error_code text,
+    error_message text,
+    ttft_ms real,
+    ttfb_ms real,
+    latency_ms real,
+    input_tokens integer,
+    output_tokens integer,
+    created_at text not null,
+    finished_at text,
+    data_source text not null default 'debug'
+  );
+  create index if not exists idx_debug_runs_created on debug_runs(created_at);
+  create index if not exists idx_debug_runs_scenario on debug_runs(scenario_id, created_at);
+  create index if not exists idx_debug_runs_tenant on debug_runs(tenant_id, created_at);
+  `,
 ];
 
 function currentVersion(db) {

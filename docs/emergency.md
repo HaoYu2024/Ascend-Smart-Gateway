@@ -1,4 +1,4 @@
-﻿# 应急密钥（Break-glass）设计与运维手册
+# 应急密钥（Break-glass）设计与运维手册
 
 > 版本：V0.13.4 起提供
 > 相关代码：`src/emergency/`、`src/api/emergency.mjs`、`scripts/emergency-watch.mjs`
@@ -361,7 +361,7 @@ sqlite3 data/blank/gateway.db "select created_at,action,target_id from audit_log
 ## 11. 测试与验收
 
 自动化：`tests/emergency.test.mjs`（20 项）覆盖加密、CSV、HTTP/SMTP 投递、冷却、选主、离线降级、
-管理端鉴权与 CRUD、健康判定。全量 `npm test` 220 项。
+管理端鉴权与 CRUD、健康判定。全量 `npm test` 237 项。
 
 手工验收清单：
 

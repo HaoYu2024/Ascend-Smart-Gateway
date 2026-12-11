@@ -77,8 +77,8 @@ export class Registry {
     return models.filter((model) => this.store.canAccessModel(auth, model));
   }
 
-  /** 主动探测端点连通性（管理端"测试"按钮 / 定时任务） */
-  async probeEndpoint(endpointId, { timeoutMs = 12_000 } = {}) {
+  /** 主动探测端点连通性（管理端"测试"按钮 / 定时任务 / 调测沙盒） */
+  async probeEndpoint(endpointId, { timeoutMs = 12_000, recordResult = true } = {}) {
     const endpoint = this.store.getEndpoint(endpointId);
     if (!endpoint) throw new GatewayError('endpoint_not_found', `端点不存在: ${endpointId}`, 404);
     const apiKey = this.store.endpointApiKey(endpoint);
@@ -102,14 +102,12 @@ export class Registry {
       });
       const latencyMs = Date.now() - startedAt;
       const ok = response.ok;
-      if (ok) {
-        this.store.recordEndpointResult(endpoint.id, { ok: true });
-      } else {
-        this.store.recordEndpointResult(endpoint.id, { ok: false, error: `HTTP ${response.status}` });
+      if (recordResult) {
+        this.store.recordEndpointResult(endpoint.id, ok ? { ok: true } : { ok: false, error: `HTTP ${response.status}` });
       }
       return { endpointId: endpoint.id, ok, status: response.status, latencyMs };
     } catch (e) {
-      this.store.recordEndpointResult(endpoint.id, { ok: false, error: e.message });
+      if (recordResult) this.store.recordEndpointResult(endpoint.id, { ok: false, error: e.message });
       return { endpointId: endpoint.id, ok: false, status: 0, latencyMs: Date.now() - startedAt, error: e.message };
     } finally {
       clearTimeout(timer);

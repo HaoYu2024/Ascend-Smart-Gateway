@@ -363,6 +363,47 @@ function mapKey(row, clock = null) {
     pausedAt: row.paused_at ?? null,
     pauseReason: row.pause_reason ?? null,
     deletedAt: row.deleted_at ?? null,
+    debugEnabled: intToBool(row.debug_enabled),
+  };
+}
+
+function mapDebugRun(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    scenarioId: row.scenario_id,
+    scenarioTitle: row.scenario_title ?? null,
+    scenarioGroup: row.scenario_group ?? null,
+    status: row.status,
+    actor: row.actor ?? null,
+    actorRole: row.actor_role ?? null,
+    actorScope: row.actor_scope ?? null,
+    via: row.via ?? null,
+    tenantId: row.tenant_id ?? null,
+    userId: row.user_id ?? null,
+    businessId: row.business_id ?? null,
+    apiKeyId: row.api_key_id ?? null,
+    modelId: row.model_id ?? null,
+    actualModelId: row.actual_model_id ?? null,
+    endpointId: row.endpoint_id ?? null,
+    serverId: row.server_id ?? null,
+    stream: intToBool(row.stream),
+    protocol: row.protocol ?? null,
+    upstreamProtocol: row.upstream_protocol ?? null,
+    params: parseJson(row.params, null),
+    output: parseJson(row.output, null),
+    trace: parseJson(row.trace, []),
+    perf: parseJson(row.perf, null),
+    errorCode: row.error_code ?? null,
+    errorMessage: row.error_message ?? null,
+    ttftMs: row.ttft_ms ?? null,
+    ttfbMs: row.ttfb_ms ?? null,
+    latencyMs: row.latency_ms ?? null,
+    inputTokens: row.input_tokens ?? null,
+    outputTokens: row.output_tokens ?? null,
+    createdAt: row.created_at,
+    finishedAt: row.finished_at ?? null,
+    dataSource: row.data_source || 'debug',
   };
 }
 
@@ -837,7 +878,7 @@ export class Store {
     });
   }
 
-  createApiKey({ tenantId, userId, businessId, label = null, expiresAt = null, expiresOn = null, validForDays = null, scope = 'project' }) {
+  createApiKey({ tenantId, userId, businessId, label = null, expiresAt = null, expiresOn = null, validForDays = null, scope = 'project', debugEnabled = false }) {
     const tenant = this.getTenant(tenantId);
     if (!tenant) throw new GatewayError('tenant_not_found', `租户不存在: ${tenantId}`, 404);
     const user = this.getUser(userId);
@@ -909,15 +950,15 @@ export class Store {
     const ts = isoNow();
     this.run(
       `insert into api_keys (id, tenant_id, user_id, business_id, label, key_lookup, key_hash,
-        masked_key, status, expires_at, expires_on, created_at, scope)
-       values (?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?)`,
+        masked_key, status, expires_at, expires_on, created_at, scope, debug_enabled)
+       values (?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?)`,
       id, tenantId, userId, businessId, label, lookup, hash, masked,
-      expiresAtValue, expiresOnValue, ts, scope,
+      expiresAtValue, expiresOnValue, ts, scope, boolToInt(debugEnabled),
     );
     return { ...this.getApiKey(id), plaintext };
   }
 
-  listApiKeys({ tenantId, userId, businessId, status, scope, search, includeDeleted = false, limit = 500 } = {}) {
+  listApiKeys({ tenantId, userId, businessId, status, scope, search, debug, includeDeleted = false, limit = 500 } = {}) {
     const where = [];
     const params = [];
     if (tenantId) {
@@ -943,6 +984,8 @@ export class Store {
       // 已删除密钥默认不出现在列表里，避免看板被历史记录淹没
       where.push("k.status <> 'deleted'");
     }
+    if (debug === true) where.push('k.debug_enabled = 1');
+    else if (debug === false) where.push('k.debug_enabled = 0');
     if (search) {
       // 转义 LIKE 通配符，配合 escape '!' 使用：否则搜索一个 "%" 就让查询退化成全表扫描，
       // "_" 则会静默改变匹配语义。
@@ -1035,6 +1078,18 @@ export class Store {
   }
 
   /**
+   * 调测授权：允许某个 API Key 走 /admin/api/debug/*（"授权用户"）。
+   * 与密钥本身的业务权限相互独立——调测只能模拟它所属租户的身份。
+   */
+  setKeyDebug(id, enabled) {
+    const row = this.get('select * from api_keys where id = ?', id);
+    if (!row) throw new GatewayError('key_not_found', `API Key 不存在: ${id}`, 404);
+    if (row.status === 'deleted') throw new GatewayError('key_revoked', '已删除的密钥不能授权调测', 409);
+    this.run('update api_keys set debug_enabled = ? where id = ?', boolToInt(enabled), id);
+    return this.getApiKey(id);
+  }
+
+  /**
    * 校验客户端令牌。
    * 返回值区分失败原因，便于调用方给出 401/403 的准确语义。
    */
@@ -1112,6 +1167,7 @@ export class Store {
       business: effectiveBusiness,
       expiresAt: row.expires_at,
       expiresOn: row.expires_on || null,
+      debugEnabled: intToBool(row.debug_enabled),
     };
   }
 
@@ -1544,15 +1600,31 @@ export class Store {
     return '';
   }
 
-  /** 平滑加权轮询：在健康端点之间分配流量 */
-  pickEndpoint(modelId) {
+  /**
+   * 平滑加权轮询：在健康端点之间分配流量。
+   *
+   * 调测场景需要两种额外能力，因此加了选项（默认行为与生产路径完全一致）：
+   *   dryRun=true      —— 只算"下一次会命中谁"，不写 last_used_at、不消费轮询状态；
+   *   endpointId=xxx   —— 指定端点，用于复现"必须命中某个后端"的问题。
+   */
+  pickEndpoint(modelId, { dryRun = false, endpointId = null } = {}) {
     const endpoints = this.listEndpoints({ modelId }).filter((ep) => ep.enabled && ep.health !== 'down');
     if (endpoints.length === 0) return null;
+    let selected = null;
+    if (endpointId) {
+      selected = endpoints.find((ep) => ep.id === endpointId) || null;
+      if (!selected) return null;
+      if (!dryRun) this.run('update endpoints set last_used_at = ? where id = ?', isoNow(), selected.id);
+      return selected;
+    }
     if (endpoints.length === 1) {
-      this.run('update endpoints set last_used_at = ? where id = ?', isoNow(), endpoints[0].id);
+      if (!dryRun) this.run('update endpoints set last_used_at = ? where id = ?', isoNow(), endpoints[0].id);
       return endpoints[0];
     }
-    const state = this.rrState.get(modelId) || new Map();
+    // 预演用状态副本：算出来的结果与真实路径一致，但不会把状态往前推一格
+    const state = dryRun
+      ? new Map([...(this.rrState.get(modelId) || new Map())].map(([key, value]) => [key, value]))
+      : (this.rrState.get(modelId) || new Map());
     let total = 0;
     let best = null;
     for (const ep of endpoints) {
@@ -1563,8 +1635,10 @@ export class Store {
       if (!best || next > state.get(best.id)) best = ep;
     }
     state.set(best.id, state.get(best.id) - total);
-    this.rrState.set(modelId, state);
-    this.run('update endpoints set last_used_at = ? where id = ?', isoNow(), best.id);
+    if (!dryRun) {
+      this.rrState.set(modelId, state);
+      this.run('update endpoints set last_used_at = ? where id = ?', isoNow(), best.id);
+    }
     return best;
   }
 
@@ -3337,6 +3411,162 @@ export class Store {
     this.run('delete from engine_snapshots where captured_at < ?', cutoff);
   }
 
+  /* ----------------------------- 调测沙盒 ----------------------------- */
+  //
+  // 调测运行记录与业务流水完全隔离：不进 request_logs，也不进任何聚合表。
+  // 正文/轨迹/性能都以 JSON 文本保存，便于"复现上一次问题"和前后对比。
+
+  insertDebugRun(run = {}) {
+    this.run(
+      `insert into debug_runs (id, scenario_id, scenario_title, scenario_group, status,
+        actor, actor_role, actor_scope, via, tenant_id, user_id, business_id, api_key_id,
+        model_id, actual_model_id, endpoint_id, server_id, stream, protocol, upstream_protocol,
+        params, output, trace, perf, error_code, error_message,
+        ttft_ms, ttfb_ms, latency_ms, input_tokens, output_tokens,
+        created_at, finished_at, data_source)
+       values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      run.id,
+      run.scenarioId,
+      run.scenarioTitle ?? null,
+      run.scenarioGroup ?? null,
+      run.status || 'success',
+      run.actor ?? null,
+      run.actorRole ?? null,
+      run.actorScope ?? null,
+      run.via ?? null,
+      run.tenantId ?? null,
+      run.userId ?? null,
+      run.businessId ?? null,
+      run.apiKeyId ?? null,
+      run.modelId ?? null,
+      run.actualModelId ?? null,
+      run.endpointId ?? null,
+      run.serverId ?? null,
+      boolToInt(run.stream),
+      run.protocol ?? null,
+      run.upstreamProtocol ?? null,
+      run.params == null ? null : JSON.stringify(run.params),
+      run.output == null ? null : JSON.stringify(run.output),
+      run.trace == null ? null : JSON.stringify(run.trace),
+      run.perf == null ? null : JSON.stringify(run.perf),
+      run.errorCode ?? null,
+      truncate(run.errorMessage, 2000),
+      run.ttftMs ?? null,
+      run.ttfbMs ?? null,
+      run.latencyMs ?? null,
+      run.inputTokens ?? null,
+      run.outputTokens ?? null,
+      run.createdAt || isoNow(),
+      run.finishedAt || isoNow(),
+      run.dataSource || 'debug',
+    );
+    return run.id;
+  }
+
+  getDebugRun(id) {
+    const row = this.get('select * from debug_runs where id = ?', id);
+    return row ? mapDebugRun(row) : null;
+  }
+
+  listDebugRuns({ scenarioId, status, tenantId, modelId, limit = 50, offset = 0 } = {}) {
+    const where = [];
+    const params = [];
+    if (scenarioId) {
+      where.push('scenario_id = ?');
+      params.push(scenarioId);
+    }
+    if (status) {
+      where.push('status = ?');
+      params.push(status);
+    }
+    if (tenantId) {
+      where.push('tenant_id = ?');
+      params.push(tenantId);
+    }
+    if (modelId) {
+      where.push('model_id = ?');
+      params.push(modelId);
+    }
+    const sql = `select * from debug_runs ${where.length ? `where ${where.join(' and ')}` : ''}
+      order by created_at desc, rowid desc limit ? offset ?`;
+    params.push(Math.min(Math.max(Number(limit) || 50, 1), 500), Math.max(Number(offset) || 0, 0));
+    return this.all(sql, ...params).map(mapDebugRun);
+  }
+
+  countDebugRuns({ scenarioId, status, tenantId } = {}) {
+    const where = [];
+    const params = [];
+    if (scenarioId) {
+      where.push('scenario_id = ?');
+      params.push(scenarioId);
+    }
+    if (status) {
+      where.push('status = ?');
+      params.push(status);
+    }
+    if (tenantId) {
+      where.push('tenant_id = ?');
+      params.push(tenantId);
+    }
+    const row = this.get(
+      `select count(*) as c from debug_runs ${where.length ? `where ${where.join(' and ')}` : ''}`,
+      ...params,
+    );
+    return Number(row?.c) || 0;
+  }
+
+  deleteDebugRun(id) {
+    const result = this.run('delete from debug_runs where id = ?', id);
+    return (result.changes || 0) > 0;
+  }
+
+  /** 清空调测历史（管理端"清空历史"用） */
+  clearDebugRuns({ scenarioId = null } = {}) {
+    const result = scenarioId
+      ? this.run('delete from debug_runs where scenario_id = ?', scenarioId)
+      : this.run('delete from debug_runs');
+    return result.changes || 0;
+  }
+
+  pruneDebugRuns({ retentionDays = 30 } = {}) {
+    const cutoff = new Date(Date.now() - Math.max(1, retentionDays) * 86_400_000).toISOString().replace(/\.\d{3}Z$/, 'Z');
+    const result = this.run('delete from debug_runs where created_at < ?', cutoff);
+    return result.changes || 0;
+  }
+
+  /** 调测面板顶部统计：近 N 天的运行数、成功率与最慢的 TTFT（用于发现"调测本身变慢"） */
+  debugRunStats({ sinceDays = 7, tenantId = null } = {}) {
+    const since = new Date(Date.now() - Math.max(1, sinceDays) * 86_400_000).toISOString().replace(/\.\d{3}Z$/, 'Z');
+    const where = tenantId ? 'created_at >= ? and tenant_id = ?' : 'created_at >= ?';
+    const params = tenantId ? [since, tenantId] : [since];
+    const row = this.get(
+      `select count(*) as total,
+         sum(case when status = 'success' then 1 else 0 end) as successes,
+         avg(ttft_ms) as avg_ttft,
+         max(ttft_ms) as max_ttft,
+         avg(latency_ms) as avg_latency
+       from debug_runs where ${where}`,
+      ...params,
+    );
+    const total = Number(row?.total) || 0;
+    const successes = Number(row?.successes) || 0;
+    const byScenario = this.all(
+      `select scenario_id as scenario_id, count(*) as runs, max(created_at) as last_at
+       from debug_runs where ${where} group by scenario_id order by runs desc`,
+      ...params,
+    ).map((item) => ({ scenarioId: item.scenario_id, runs: Number(item.runs) || 0, lastAt: item.last_at }));
+    return {
+      sinceDays,
+      total,
+      successes,
+      successRate: total > 0 ? successes / total : null,
+      avgTtftMs: row?.avg_ttft ?? null,
+      maxTtftMs: row?.max_ttft ?? null,
+      avgLatencyMs: row?.avg_latency ?? null,
+      byScenario,
+    };
+  }
+
   /* ----------------------------- 概览 ----------------------------- */
 
   entityCounts() {
@@ -3373,4 +3603,4 @@ function worstHealth(endpoints) {
   return 'unknown';
 }
 
-export { mapModel, mapEndpoint, mapLog, mapKey };
+export { mapModel, mapEndpoint, mapLog, mapKey, mapDebugRun };

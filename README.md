@@ -1,7 +1,7 @@
-﻿# 昇腾智能网关 · Ascend Smart Gateway
+# 昇腾智能网关 · Ascend Smart Gateway
 
-[![version](https://img.shields.io/badge/version-V0.13.4-2ea44f.svg?style=flat-square)](#15-文档索引)
-[![tests](https://img.shields.io/badge/tests-220%20passed-2ea44f.svg?style=flat-square)](#13-二次开发)
+[![version](https://img.shields.io/badge/version-V0.14.0-2ea44f.svg?style=flat-square)](#15-文档索引)
+[![tests](https://img.shields.io/badge/tests-237%20passed-2ea44f.svg?style=flat-square)](#13-二次开发)
 [![security](https://img.shields.io/badge/security-38%20passed-2ea44f.svg?style=flat-square)](#10-安全)
 [![npm deps](https://img.shields.io/badge/npm%20deps-0-blue.svg?style=flat-square)](#13-二次开发)
 [![node](https://img.shields.io/badge/node-%3E%3D22.5-339933.svg?style=flat-square)](#2-30-秒跑起来)
@@ -9,7 +9,7 @@
 > 给 AI 推理算力装一块「电表」和「入口」：谁在用、用在哪个业务、花了多少 Token、服务质量如何——
 > 全部在一个轻量网关里完成，不改造客户模型、不装 K8s、不在 NPU 上放任何组件。
 
-**当前版本 V0.13.4** · 220 项自动化测试 · 38 项安全测试 · 单节点实测 1,000 条在途长流零失败
+**当前版本 V0.14.0** · 237 项自动化测试 · 38 项安全测试 · 单节点实测 1,000 条在途长流零失败
 
 ![运行态势总览](resources/总览.png)
 
@@ -195,7 +195,8 @@ curl.exe http://127.0.0.1:3333/v1/chat/completions `
 | 用量分析 | ✅ | 直读请求流水：整窗口精确合计 + 任意粒度曲线 + 8 维分组，可与「请求流水」逐项对账 |
 | 可视化与导出 | ✅ | 体验/用量页均为图表 + 表格，每张图可下载 PNG、导出 CSV |
 | 应急密钥（Break-glass） | ✅ | 崩溃/网关不可用时自动外发裸金属平台 Key；HTTP 邮件 API + SMTP 兜底、集群选主、CSV 联系人、弹窗维护、全程审计 |
-| 经营看板 + CSV/JSON 导出 | ✅ | 9 个页面，零前端依赖，图表全部内联 SVG |
+| 调测沙盒（V0.14） | ✅ | 以任意租户/用户/业务身份向任意模型发真实请求，返回内容 + Token + TTFT/TTFB + 阶段轨迹；页面与代码都能调，不写业务流水 |
+| 经营看板 + CSV/JSON 导出 | ✅ | 11 个页面，零前端依赖，图表全部内联 SVG |
 | L2/L1 深度监控 | ⚙️ 可选 | 抓取 vLLM/MindIE 与 NPU Exporter |
 | 配额 / 优先级 | ⏳ V0.2 | 已有每 Key 限流与并发上限作为过渡 |
 | Batch API | ⏳ 后续 | 明确返回 501 |
@@ -219,6 +220,10 @@ curl.exe http://127.0.0.1:3333/v1/chat/completions `
 **密钥详情抽屉** — 窗口请求 / Token / 成功率与分位时延趋势，附最近调用流水，链接可分享。
 
 ![密钥详情](docs/screenshots/keys-detail.png)
+
+**调测沙盒（V0.14）** — 模拟任意租户/用户/业务，选模型发一次真实请求：回答、Token、TTFT/TTFB、阶段轨迹一次看全；支持分流预演、Batch 聚合预演、协议转换、端点与服务探测。
+
+![调测沙盒](resources/调测沙盒.png)
 
 更多界面见 `docs/screenshots/`：请求流水、模型与服务、租户与密钥、SLA、系统状态、设置、登录、自助申请。
 
@@ -280,16 +285,16 @@ t001-u003-b007-<43 字符随机 secret>
 
 ### 网页上怎么操作
 
-打开 **租户与密钥** 页面：
+在 **租户与配发** 页面选择租户并配置权限。
 
 1. 每个租户/用户/业务右侧有权限开关：`+ 超级密钥`、`+ 全局密钥`、`+ 自助申请`，点击即开启；关闭会**立即吊销**该范围内已签发的密钥。
-2. 下方「API Key」表单选择类型（项目 / 租户超级 / 平台全局 / 自助邀请码），签发后明文只显示一次。
+2. 在「为所选租户配发密钥」选择用户、业务及配发范围，保存一次性显示的明文。
 3. 选择「自助邀请码」时，横幅会给出邀请码、`/apply/` 申请链接和一键复制。
 4. 申请人打开 `/apply/`，粘贴邀请码即可自助换取项目密钥，无需管理员登录；兑换后邀请码立即作废。
 
-> **两处密钥数量为什么不一样？** 「租户与密钥」页的密钥表只显示**当前选中租户**的密钥，而「API Key」治理页默认显示**全平台所有租户**的密钥。它们读的是同一个 `api_keys` 表，只是范围不同；实体卡片会同时提示「本租户 X 个 / 全平台 Y 个」，治理页顶部筛选也可以切回单个租户。
+管理员按项目需求配发。需要按用户和业务核算时，为每位用户单独签发用户专用密钥（`project`）。需要本租户跨业务共用时，签发租户共享密钥（`tenant`）。共享调用仍记录目标业务，但流水中的用户是密钥的归属账号，共用者的个人用量无法拆分。
 
-打开 **API Key** 页面（`#/keys`，左侧「资源 → API Key」）做密钥治理：
+在 **资源 → 密钥治理**（`#/keys`）管理已发密钥。点击「CSV 批量配发」可下载模板、导入配置并保存本批签发结果。
 
 * **看**：全部租户的密钥清单，含掩码、类型、归属（租户/用户/业务）、生命周期状态、有效日期与剩余天数、窗口内请求数、Token、成功率与最近调用时间；可按租户/状态（含「7 天内到期」「已过期」）/类型筛选，也可按掩码、标签、租户、用户、业务搜索。
 * **查用量**：点行首的图表按钮打开详情抽屉——窗口请求/Token/成功率/平均时延、累计调用、按小时或按天的趋势、按模型/结果状态/端点的分布、最近 12 条调用流水。详情链接可分享（`#/keys?key=key_xxx`）。
@@ -592,14 +597,16 @@ src/
 ├── upstream.mjs    上游调用、超时与取消
 ├── metering.mjs    流水批量落库
 ├── protocol/       SSE、Token、协议转换
+├── debug/          调测沙盒：场景目录、执行器、身份模拟、SDK（V0.14）
 ├── emergency/      应急密钥：加密、联网探测、SMTP/HTTP 发信、CSV 联系人、自检与选主
-├── api/            client / admin / test / emergency 四组接口
+├── api/            client / admin / test / emergency / debug 五组接口
 ├── web/            看板（index.html + app.js + styles.css）
 └── seed/           演示数据
 ```
 
 约定：纯 ESM、中文注释、错误统一 `GatewayError`、迁移只追加、SQL 只写在 `repo.mjs`。
-改完跑 `npm.cmd test`（220 项）和 `node scripts/smoke.mjs --profile local`（17 项）。
+改完跑 `npm.cmd test`（237 项）和 `node scripts/smoke.mjs --profile local`（17 项）。
+调测沙盒的扩展方式见 [docs/debug.md](docs/debug.md#7-扩展一个新场景)：新增一个场景文件即可，前端零改动。
 
 **给智能体的操作手册在 [SKILL.md](SKILL.md)**：环境事实、启动命令、Key 生成、超参数、改动配方、红线与验收流程。
 
@@ -622,8 +629,8 @@ Remove-Item Env:\SMART_GATE_TARGET
 产物在 `dist/`：
 
 ```
-ascend-smart-gateway-local-0.13.4/     本地演示版
-ascend-smart-gateway-blank-0.13.4/     客户交付版
+ascend-smart-gateway-local-0.14.0/     本地演示版
+ascend-smart-gateway-blank-0.14.0/     客户交付版
 *.zip                                  对应压缩包
 dist/node-runtime/                      本地准备的运行时（Git 忽略；离线包可嵌入）
 ```
@@ -651,6 +658,8 @@ Docker 部署：`docker/docker-compose.local.yml`、`docker/docker-compose.blank
 | [docs/performance.md](docs/performance.md) | 压测方法、容量推导、瓶颈排序 |
 | [docs/security.md](docs/security.md) | 威胁模型、38 项测试、残余风险 |
 | [docs/emergency.md](docs/emergency.md) | 应急密钥：架构、配置、CSV 字段、集群选主、演练与排障 |
+| [docs/debug.md](docs/debug.md) | 调测沙盒：架构、场景、接口、代码调测、扩展新场景、性能口径与安全边界 |
+| [docs/v0.14.md](docs/v0.14.md) | V0.14.0 发布说明（调测沙盒 · Debug Sandbox） |
 | [docs/v0.13.4.md](docs/v0.13.4.md) | V0.13.4 发布说明（应急密钥 · Break-glass） |
 | [docs/usage-analytics.md](docs/usage-analytics.md) | 用量分析的取数口径、接口参数与数据源适配器契约（给未来的远端数据库） |
 | [docs/v0.13.2.md](docs/v0.13.2.md) | V0.13.2 发布说明（用户体验输入联想、时间粒度弹窗、对比对象多选） |

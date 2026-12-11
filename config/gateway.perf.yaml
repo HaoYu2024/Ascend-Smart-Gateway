@@ -129,3 +129,16 @@ seed:
   enabled: false
   demo_days: 0
   demo_volume: 0
+
+# 压测专用实例：调测沙盒仍然开启，方便对着模拟上游做协议/路由验证；
+# 关闭写业务流水，避免把压测数据与调测数据混在一起判断。
+debug:
+  enabled: true
+  timeout_ms: 60000
+  max_batch_size: 8
+  max_concurrency: 4
+  history_limit: 200
+  retention_days: 7
+  store_content: true
+  affect_endpoint_health: false
+  record_metering: false

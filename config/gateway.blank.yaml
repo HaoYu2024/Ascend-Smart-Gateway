@@ -84,6 +84,33 @@ seed:
   reset_on_start: false
 
 # =============================================================================
+# 调测沙盒（/admin/api/debug/*，看板「调测沙盒」页）
+#
+# 用途：管理员或被授权的 API Key，可以「以任意租户/用户/业务身份」向任意模型发一次
+# 真实请求，拿到回答、Token 与性能数据；也用于预演分流、Batch 聚合等未上线能力。
+#
+# 安全边界：
+#   * 平台管理员令牌：可模拟任意租户；
+#   * 租户管理者令牌：只能模拟本租户（allow_tenant_admin）；
+#   * API Key：必须在「调测沙盒 → 授权用户」里显式打开调测权限（allow_authorized_keys）；
+#   * 调测不写业务流水与聚合表，运行记录独立存在 debug_runs（按 retention_days 清理）。
+#
+# 建议：对外的生产局点评估完排障流程后可以置为 false，需要时再临时打开。
+# =============================================================================
+debug:
+  enabled: true
+  allow_tenant_admin: true
+  allow_authorized_keys: true
+  timeout_ms: 120000              # 单次调测的总预算（含首字等待）
+  max_batch_size: 8               # Batch 预演一次最多几条
+  max_concurrency: 4              # 每批并发
+  history_limit: 500              # 历史列表最多保留展示条数
+  retention_days: 30              # 历史保留天数
+  store_content: true             # 是否把 Prompt/回答正文写进调测历史（业务流水仍不存正文）
+  affect_endpoint_health: true    # 调测失败是否计入端点健康度（只想观察时设为 false）
+  record_metering: false          # 是否把调测流量也写进业务流水（默认关闭，避免污染统计）
+
+# =============================================================================
 # 应急密钥（Break-glass）
 #
 # 用途：当网关或其后端（例如 Python 推理服务）崩溃、管理入口不可用时，

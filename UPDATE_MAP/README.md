@@ -1,4 +1,4 @@
-# UPDATE_MAP · 演进计划（v0.13 → v0.18）
+# UPDATE_MAP · 演进计划（v0.13 → v0.28）
 
 > 这个目录只回答**还没做的事**：为什么做、怎么做、做到什么程度算完。
 > 已经做完的事在 `docs/`（现状）与 `VERSION_HISTORY.md`（历史）里，两边不重复。
@@ -46,7 +46,7 @@
 
 ### 0.4 目标状态
 
-| 能力 | 现在（V0.11/0.12） | v0.16 目标 |
+| 能力 | 现在（V0.11/0.12） | v0.26 目标 |
 |---|---|---|
 | 单实例长流吞吐 | 82 req/s @ 1000 在途 | **≥ 250 req/s @ 3000 在途** |
 | 短请求吞吐 | 3,558 req/s @ 100 并发 | ≥ 6,000 req/s（4 vCPU） |
@@ -76,10 +76,23 @@ L1 本地代理 / L2 受限 SSH / L3 Break-glass 逐级显式授权，全部由�
 
 ### 0.7 外部对标（一句话）
 
-对标 ModelScope **Twinkle** 与 Rust 网关 **GPROXY** 后，结论是**借架构纪律、不借功能面**：
-先做 6 项"卫生项"（结算唯一出口、失败三分类、确定性排序、版本单一源、许可红线、基准表模板，约 9 人日），
-再按 §7 把 v0.15/v0.16 从"必经主线"改为"可用性档位按键"。
-详见 [对标分析](research/reference-projects-borrowables.md)。
+对标 ModelScope **Twinkle**、Rust 网关 **GPROXY** 与 **LiteLLM** 后，结论是**借架构纪律、不借功能面**：
+11 项借壳项（约 17 人日，零新增依赖）已作为 **v0.15 的 A 线"一致性地基"** 写进计划，
+B 线（PG/Redis 多实例）按档位 C 触发。落地设计见 [v0.15 计划](plans/v0.15-distributed.md) §3.10；
+取舍理由见 [对标一](research/reference-projects-borrowables.md) 与 [对标二](research/litellm-borrowables.md)。
+
+### 0.8 产品分支：Lite / Pro（**已暂缓，2026-12**）
+
+两分支方案（Lite = 当前 Node + SQLite，Pro = LiteLLM + 算力经营层）**暂缓执行**，先让当前产品成熟；
+主线、版本表、人力估算都不变。重启判据（产品/能力/市场/组织四条，满足任意 2 条）与
+暂缓期间"不做什么/可做什么"见 [ADR-002 §12](research/adr-002-two-editions.md)。
+
+### 0.9 v0.16 智能调度基建（一句话）
+
+v0.16 让网关**认识请求**（场景 + 标签，含信任分层）并**能下策略**（优先级 / 分流 / 限流 + 相同请求合批），
+配套策略试跑与 5 个管理页面；**标签永不产生权限**，priority/limit 只认可信标签。
+"偶数批次 / 图命中"只有在我们自己打包时才成立，因此与**打包一起放 v0.17**。
+见 [v0.16 计划](plans/v0.16-policy-and-metadata.md)。
 
 ---
 
@@ -93,10 +106,11 @@ UPDATE_MAP/
 ├── plans/
 │   ├── v0.13-observability.md       ← 先能测：事件循环/分段耗时/压测矩阵
 │   ├── v0.14-throughput.md          ← 再去阻塞：单实例 2–3x、用满多核
-│   ├── v0.15-distributed.md         ← 再多实例：无状态 + PG + Redis + 会话亲和
-│   ├── v0.16-high-availability.md   ← 最后消单点：心跳、摘除、lease、演练
+│   ├── v0.15-distributed.md         ← 一致性地基（A 线）+ 分布式数据面（B 线）
+│   ├── v0.16-policy-and-metadata.md ← 认识请求：场景/标签、策略中心、B1 合批（含 v0.17/18 分期）
 │   ├── v0.20-autonomous-onboarding.md ← 自主纳管：发现设备/容器/服务 → 候选 → 审批
-│   └── v0.21-fault-tolerance.md     ← 容错与路由：重试/熔断/Fallback/决策轨迹
+│   ├── v0.21-fault-tolerance.md     ← 容错与路由：重试/熔断/Fallback/决策轨迹
+│   └── v0.26-high-availability.md   ← 最后消单点：心跳、摘除、lease、演练（原 v0.16）
 ├── design/
 │   ├── heartbeat-protocol.md        ← 心跳报文、状态机、参数、伪代码
 │   ├── capacity-and-latency-budget.md ← Little 定律、排队模型、时延预算、压测矩阵
@@ -104,10 +118,14 @@ UPDATE_MAP/
 │   ├── security-levels.md           ← L0–L3、威胁模型、20 条红队用例
 │   ├── subskill-discovery.md        ← 本地 subskill 目录、CLI、证据格式、recipe
 │   ├── admin-html-onboarding.md     ← HTML 纳管五个页面与 API
+│   ├── emergency-key-policy.md      ← 应急 Key 为何投递真实 Key + 11 条补偿控制（已决策）
 │   └── resilience-pipeline.md       ← 错误分类、熔断状态机、Fallback、路由优先级
 └── research/
     ├── gateway-optimization-survey.md ← 别人怎么优化（含可复现数据与引用）
-    ├── reference-projects-borrowables.md ← Twinkle / GPROXY 借鉴项与 P0–P2 优先序
+    ├── reference-projects-borrowables.md ← 对标一：Twinkle / GPROXY 的借鉴项与 P0–P2
+    ├── litellm-borrowables.md         ← 对标二：LiteLLM 的度量/降级/自动路由与它的账单
+    ├── reference-litellm.md           ← 对标三：LiteLLM 全面对比、评分与源码审查 P0/P1
+    ├── adr-002-two-editions.md        ← Lite / Pro 两分支（已暂缓）：Pro 换底座 LiteLLM
     └── adr-001-runtime-choice.md      ← Node / Go / Rust / C 的决策记录
 ```
 
@@ -115,14 +133,17 @@ UPDATE_MAP/
 
 | 你是谁 | 先读 | 再读 |
 |---|---|---|
-| 决策者 | README §0 | ROADMAP、ADR-001 §5、[对标分析 §7](research/reference-projects-borrowables.md)（档位改线，待拍板） |
-| 研发（首轮改进） | [对标分析 §6 P0](research/reference-projects-borrowables.md) | 对标分析 §2–§4（借鉴项与三条不变量） |
+| 决策者 | README §0 | ROADMAP、ADR-001 §5、[ADR-002](research/adr-002-two-editions.md)（两分支，已暂缓）、[对标一 §7](research/reference-projects-borrowables.md)（B 线档位） |
+| 产品/交付 | [ADR-002 §12](research/adr-002-two-editions.md)（暂缓决定与重启判据） | [ADR-002 §5](research/adr-002-two-editions.md)（采购清单对照，仅存档）、[v0.16 §5](plans/v0.16-policy-and-metadata.md)（场景/标签契约） |
+| 研发（首轮改进） | [v0.15 §3.10 借壳项](plans/v0.15-distributed.md)（BRW-01 ~ BRW-11） | 对标一 §2–§4、[对标二 §2](research/litellm-borrowables.md)（理由与反例） |
+| 研发（v0.30 预研） | [对标二 §2 L-06](research/litellm-borrowables.md)（四档 + 7 维启发式） | [v0.21 §8](plans/v0.21-fault-tolerance.md)、对标二 §2 L-07（节省口径） |
+| 研发（流量治理线） | [v0.16 §6–§8](plans/v0.16-policy-and-metadata.md)（策略/合批/图友好） | [v0.21 §8](plans/v0.21-fault-tolerance.md)（轨迹）、对标二 §2 L-06（启发式） |
 | 研发（性能线） | v0.14 + capacity 模型 §1–2 | 调研报告 §4（可直接抄的 8 项） |
-| 研发（分布式线） | v0.15 + heartbeat 协议 | v0.16 演练清单 |
-| 研发（容错线） | v0.21 + resilience-pipeline | v0.15 §4（失败模式）、v0.16 §3（端点健康） |
+| 研发（分布式线） | v0.15 + heartbeat 协议 | v0.26 演练清单 |
+| 研发（容错线） | v0.21 + resilience-pipeline | v0.15 §4（失败模式）、v0.15 DIST-06（端点健康） |
 | 管理员/交付 | v0.20 + admin-html 设计 | security-levels（L0 默认细则） |
 | 安全/红队 | security-levels §6–7 | discovery-contract §6 |
-| 交付/运维 | v0.16 §1 单点清单 | capacity 模型 §3 容量换算 |
+| 交付/运维 | v0.26 §1 单点清单 | capacity 模型 §3 容量换算 |
 
 ---
 
@@ -130,7 +151,11 @@ UPDATE_MAP/
 
 - 已发布：`0.11`、`0.12`（见 [VERSION_HISTORY](VERSION_HISTORY.md)）
 - 本计划使用 `0.13` 起（不占用历史号段），文件名前缀与版本号一一对应
-- `0.18` 为可选门控项、`0.19` 不设单独版本；`0.20` 的代码落点是 `subskill/discover/`（探针与 recipe）与
+- **`0.16`–`0.18` 是智能调度三期**（策略与元数据 → 合批与图友好 → 自适应），
+  分期理由与依赖见 [v0.16 计划 §12](plans/v0.16-policy-and-metadata.md)；`0.17`/`0.18` 暂不单独建计划文件
+- **原 `0.16`/`0.17`/`0.18` 已顺延为 `0.26`/`0.27`/`0.28`**：高可用等容器化与分布式就绪，容量运营等 HA 数据，
+  Rust 门控让位给自适应调度；`0.19` 仍不设单独版本
+- `0.28` 为可选门控项（Rust 数据面，原 `0.18`）；`0.20` 的代码落点是 `subskill/discover/`（探针与 recipe）与
   `src/discovery/`（编排、契约、审批），规划见 [v0.20](plans/v0.20-autonomous-onboarding.md)
 - `0.21` 的代码落点是 `src/resilience/`（重试/熔断/Fallback/路由）与 `request_logs` 新增列；
   `0.30` 仅定位、不排期，见 [ROADMAP §9](ROADMAP.md)

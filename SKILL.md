@@ -48,8 +48,10 @@ description: 在 E:\smart-gate 开发、运维、压测昇腾智能网关（Asce
 | `src/upstream.mjs` | 上游调用、鉴权头、超时与取消传播 |
 | `src/metering.mjs` | 流水批量入队与落库、聚合 |
 | `src/protocol/` | SSE 读写、Token 估算、OpenAI⇄Anthropic 转换、流观察器 |
+| `src/debug/` | 调测沙盒：场景目录、执行器、身份模拟、SDK（V0.14） |
 | `src/api/client.mjs` | 客户端 API：`/v1/*`、`/proxy/*` |
 | `src/api/admin.mjs` | 管理 API：`/admin/api/*` |
+| `src/api/debug.mjs` | 调测沙盒接口 `/admin/api/debug/*`（三种鉴权） |
 | `src/api/emergency.mjs` | 应急密钥管理 API（仅平台管理员） |
 | `src/emergency/` | 应急密钥：加密、联网探测、SMTP/HTTP 发信、CSV 联系人、自检与选主 |
 | `src/api/test.mjs` | 测试端口 `/__test/*`（默认关闭） |
@@ -160,6 +162,30 @@ curl.exe http://127.0.0.1:3333/v1/messages `
 | `ANY /proxy/{service}/{path}` | 受控转发，仅注册服务 + `allow_paths` 白名单 |
 | `GET /metrics` | Prometheus 自身指标 |
 | `GET /admin/` | 管理看板 |
+
+### 3.4.1 调测沙盒（V0.14，页面 `#/debug`）
+
+以任意租户/用户/业务身份向任意模型发一次真实请求，返回内容 + Token + TTFT/TTFB + 阶段轨迹；
+不写业务流水。三种可用入口（详见 `docs/debug.md`）：
+
+```powershell
+# CLI（最省事；令牌默认读 data/<profile>/admin-token.txt）
+& $NODE scripts/debug.mjs --profile local --list
+& $NODE scripts/debug.mjs --profile local -s chat -p "你好" -m qwen-general --tenant t001 --user u003 --business b007
+& $NODE scripts/debug.mjs --profile local -s route-preview -p "预演" --json
+
+# 管理接口（SSE）
+curl.exe -N -X POST http://127.0.0.1:3333/admin/api/debug/run/stream `
+  -H "x-admin-token: $admin" -H "Content-Type: application/json" `
+  -d "{\"scenarioId\":\"chat\",\"modelId\":\"qwen-general\",\"params\":{\"prompt\":\"你好\",\"stream\":true}}"
+
+# 授权某个 API Key 使用调测（立即生效，可回收）
+curl.exe -X POST http://127.0.0.1:3333/admin/api/debug/authorizations `
+  -H "x-admin-token: $admin" -H "Content-Type: application/json" `
+  -d "{\"keyId\":\"key_ab12cd\",\"enabled\":true}"
+```
+
+`debug.enabled=false` 时接口全部 503；跨租户模拟只有平台管理员令牌可以。
 
 ### 3.5 测试端口（不调用模型）
 
@@ -478,7 +504,7 @@ emergency:
 5. **错误统一 `GatewayError(code, message, status)`**，由 `sendError` 输出协议对应格式。
 6. **数据库迁移只追加**：在 `src/db.mjs` 的 `MIGRATIONS` 数组末尾加一项，不改历史项。
 7. **不提交** `.env`、`data/`、`dist/`、`_probe/`、`node_modules/`。
-8. 改动后必须通过：`npm.cmd test`（220 项）与 `node scripts/smoke.mjs --profile local`（17 项）。
+8. 改动后必须通过：`npm.cmd test`（237 项）与 `node scripts/smoke.mjs --profile local`（17 项）。
 
 ### 6.2 常见改动配方
 
@@ -519,6 +545,19 @@ emergency:
 放 `scripts/*.mjs`，提供 `--profile/--base/--key` 参数，输出可读表格，失败退出码非 0。
 注意：`scripts/*-test.mjs` 会被 `node --test` 误当测试，测试运行请用 `npm.cmd test`（已限定 `tests/*.test.mjs`）。
 
+**G. 调测沙盒：新增一个可调测能力（V0.14）**
+
+1. 新建 `src/debug/scenarios/<id>.mjs`：声明 `id / group / title / params[] / resultKind / run(ctx)`。
+   参数类型只用 `text/textarea/number/boolean/select/model/endpoint/service/json`，否则注册即报错。
+2. 在 `src/debug/scenarios/index.mjs` 的 `ensureScenarios()` 数组里加一行 import + 注册。
+3. 优先复用已有 `resultKind`（`chat/route/batch/probe/convert/generic`）——前端零改动；
+   只有全新结果形态才需要在 `src/web/app.js` 的 `DEBUG_RESULT_RENDERERS` 加渲染器。
+4. `run(ctx)` 里用 `ctx.chat()` 发真实请求、`ctx.previewRequest()` 做不发请求的预演、
+   `ctx.stage()` 留阶段、`ctx.note()` 留说明；不要直接 fetch 上游（会绕过脱敏与超时取消）。
+5. 场景执行失败（上游 5xx/超时）按 `200 + status=error` 返回，不要 `throw` 变成 500——
+   "失败"是调测要观察的结果。
+6. 在 `tests/debug.test.mjs` 补一条用例（至少断言"能跑通 + 关键字段存在"），文档补 `docs/debug.md` §4。
+
 ### 6.3 代码地图速查
 
 | 想改什么 | 去哪 |
@@ -528,6 +567,7 @@ emergency:
 | 上游调用/取消 | `src/upstream.mjs`、`src/api/client.mjs` |
 | 计量字段 | `src/metering.mjs`、`src/db.mjs`、`src/repo.mjs` |
 | 看板数据接口 | `src/api/admin.mjs` |
+| 调测沙盒 | `src/debug/`、`src/api/debug.mjs`、`src/web/app.js#renderDebug`、`scripts/debug.mjs` |
 | 应急密钥 | `src/emergency/`、`src/api/emergency.mjs`、`scripts/emergency-watch.mjs` |
 | 演示数据 | `src/seed/local.mjs` |
 | 打包 | `scripts/package-dist.mjs` |
@@ -540,7 +580,7 @@ emergency:
 cd E:\smart-gate
 $NODE = 'E:\smart-gate\dist\node-runtime\node.exe'
 
-# 1) 单元 + 集成（220 项，约 3 秒）
+# 1) 单元 + 集成（237 项，约 4 秒）
 & $NODE --test "tests/*.test.mjs"
 
 # 2) 端到端冒烟（需 local 实例 + 真实上游，17 项）
@@ -624,12 +664,14 @@ Remove-Item Env:\SMART_GATE_NODE_RUNTIME
 产物：`dist/ascend-smart-gateway-<profile>-<version>/` 与 `.zip`，**绝不包含 `.env` 或任何真实密钥**。
 自包含包的 `start-*.cmd` 会自动使用包内 `runtime\node.exe`。
 
-发版时同步四处版本号：
+发版时同步六处版本号：
 
 1. `package.json` → `version`
 2. `src/main.mjs` → `APP_VERSION`
 3. `src/api/admin.mjs` → `APP_VERSION`
-4. `UPDATE_MAP/VERSION_HISTORY.md` 追加条目
+4. `scripts/emergency-watch.mjs` → `APP_VERSION`
+5. `src/web/index.html` → `styles.css?v=` / `app.js?v=`（静态资源缓存失效）
+6. `UPDATE_MAP/VERSION_HISTORY.md` 追加条目（并补 `docs/vX.Y.Z.md` 发布说明）
 
 ---
 
@@ -729,5 +771,19 @@ curl -s -H "x-admin-token: $ADMIN" 'http://127.0.0.1:3333/admin/api/data/sources
 * ❌ 不要在日志/异常里输出 API Key 或上游密钥。
 * ❌ 不要用 --reset 处理还有价值的数据库（先备份）。
 * ❌ 不要给普通用户开启 llow_global_key（等于全租户通行证）；不要为了省事关掉模型/服务的 	enant_id 隔离。
+
+---
+
+## 13. 子技能（subskills）
+
+主技能只写"是什么、改哪里"；具体操作案例放在子技能里，按需加载。
+
+| 子技能 | 用于 | 入口 |
+|---|---|---|
+| [subskills/sqlite-pipeline-ops/SKILL.md](subskills/sqlite-pipeline-ops/SKILL.md) | 本地/远端 SQLite 数据管理（结构现场抓、SQL 默认只读、备份恢复）＋ 出站对接管道（`SinkPort`）的开发与对账 | `schema.mjs` / `sq.mjs` / `pipe.mjs` |
+| [subskills/ssh-remote-exec/SKILL.md](subskills/ssh-remote-exec/SKILL.md) | SSH 上机、容器内执行、昇腾环境与各容器（训练/推理/量化/评测）操作 | `remote_exec.py` |
+
+`sqlite-pipeline-ops` 的用法与案例索引见它自己的 SKILL.md；本文件不再重复表结构与管道细节，
+避免两边口径分叉。
 
 ---

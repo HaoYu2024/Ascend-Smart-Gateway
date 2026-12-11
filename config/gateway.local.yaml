@@ -204,6 +204,18 @@ seed:
   demo_volume: 1600
   reset_on_start: false
 
+# 调测沙盒：本地演示版直接可用，方便在没有真实模型时验证协议与页面
+# （真实调用仍需要端点可用；纯转换/分流预演不需要上游）。
+debug:
+  enabled: true
+  allow_tenant_admin: true
+  allow_authorized_keys: true
+  max_batch_size: 8
+  max_concurrency: 4
+  store_content: true
+  affect_endpoint_health: true
+  record_metering: false
+
 # 应急密钥（Break-glass）：本地演示版默认关闭，避免误发邮件。
 # 完整字段说明见 config/gateway.blank.yaml 与 README「应急密钥」章节。
 emergency:

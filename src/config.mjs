@@ -695,6 +695,7 @@ export function normalizeConfig(raw, ctx) {
   const upstream = raw.upstream || {};
   const bootstrap = raw.bootstrap || {};
   const seed = raw.seed || {};
+  const debug = raw.debug || {};
 
   const profile = String(raw.profile || ctx.profile || 'blank');
   if (!['local', 'blank', 'perf'].includes(profile)) {
@@ -851,6 +852,25 @@ export function normalizeConfig(raw, ctx) {
       resetOnStart: toBool(seed.reset_on_start, false),
     },
     emergency,
+    /**
+     * 调测沙盒。
+     *
+     * 它不是"测试端口"：没有绕过鉴权，只是把"以谁的身份跑"变成可选参数。
+     * 仍然默认开启，因为排障是运维刚需；关闭后 /admin/api/debug/* 全部返回 503。
+     */
+    debug: {
+      enabled: toBool(debug.enabled, true),
+      allowTenantAdmin: toBool(debug.allow_tenant_admin, true),
+      allowAuthorizedKeys: toBool(debug.allow_authorized_keys, true),
+      timeoutMs: toInt(debug.timeout_ms, 120_000, { min: 1000, max: 3_600_000 }),
+      maxBatchSize: toInt(debug.max_batch_size, 8, { min: 1, max: 64 }),
+      maxConcurrency: toInt(debug.max_concurrency, 4, { min: 1, max: 64 }),
+      historyLimit: toInt(debug.history_limit, 500, { min: 50, max: 10_000 }),
+      retentionDays: toInt(debug.retention_days, 30, { min: 1, max: 365 }),
+      storeContent: toBool(debug.store_content, true),
+      affectEndpointHealth: toBool(debug.affect_endpoint_health, true),
+      recordMetering: toBool(debug.record_metering, false),
+    },
   };
 
   if (!Number.isFinite(config.server.port) || config.server.port <= 0) {
@@ -865,6 +885,13 @@ export function normalizeConfig(raw, ctx) {
   }
   if (config.emergency.enabled && !config.emergency.secret) {
     config.warnings.push(`未设置 SMART_GATE_EMERGENCY_SECRET：将使用 ${config.emergency.keyFile} 作为主密钥，请随数据库一起备份`);
+  }
+
+  if (config.debug.recordMetering) {
+    config.warnings.push('debug.record_metering=true：调测流量会写入业务流水，可能影响成功率与分位时延统计');
+  }
+  if (config.debug.maxConcurrency > config.debug.maxBatchSize) {
+    config.warnings.push(`debug.max_concurrency(${config.debug.maxConcurrency}) 大于 max_batch_size(${config.debug.maxBatchSize})：批场景的并发会被总数限制`);
   }
 
   // 存储驱动由 createStore() 在启动时解析：内置 sqlite，其它由客户二次开发注册

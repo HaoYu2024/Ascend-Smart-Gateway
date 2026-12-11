@@ -1,4 +1,4 @@
-﻿/**
+/**
  * 管理端 REST API（看板与运维脚本共用）。
  * 所有写操作都会写入 audit_logs，便于后续合规审计。
  */
@@ -23,14 +23,17 @@ import { normalizeId, normalizeLimit, normalizeOffset } from '../guard.mjs';
 import { log } from '../log.mjs';
 import { flattenExperienceDetail } from '../data/queries.mjs';
 import { handleEmergencyRoutes } from './emergency.mjs';
+import { handleDebugRoutes } from './debug.mjs';
+import { importKeyConfigs } from './key-import.mjs';
 
-const APP_VERSION = '0.13.4';
+const APP_VERSION = '0.14.0';
 const startedAt = Date.now();
 
 /** 租户管理者（tenant 作用域令牌）的路由白名单：只允许本租户的密钥治理与只读身份查询 */
 const TENANT_ADMIN_ROUTES = [
   { re: /^\/whoami$/, methods: ['GET'] },
   { re: /^\/keys$/, methods: ['GET', 'POST'] },
+  { re: /^\/keys\/import$/, methods: ['POST'] },
   { re: /^\/keys\/[^/]+$/, methods: ['GET', 'DELETE'] },
   { re: /^\/keys\/[^/]+\/(usage|pause|resume|revoke)$/, methods: ['GET', 'POST'] },
   { re: /^\/tenants$/, methods: ['GET'] },
@@ -88,10 +91,22 @@ function sumKeyUsage(list) {
 export async function handleAdminRoutes(ctx, req, res, url) {
   const prefix = `${ctx.config.server.adminPath}/api`;
   if (!url.pathname.startsWith(prefix)) return false;
+  const sub = url.pathname.slice(prefix.length) || '/';
+  /**
+   * 调测沙盒 /debug/*：既接受管理令牌，也接受被授权调测的 API Key。
+   * 因为鉴权口径与其它管理接口不同，这里先分流，由 debug 模块自己解析 actor。
+   */
+  if (sub === '/debug' || sub.startsWith('/debug/')) {
+    try {
+      await handleDebugRoutes(ctx, req, res, url, sub);
+    } catch (e) {
+      sendError(res, e, 'openai');
+    }
+    return true;
+  }
   let actor = null;
   try {
     actor = requireAdminActor(ctx.config, req);
-    const sub = url.pathname.slice(prefix.length) || '/';
     await dispatch(ctx, req, res, url, sub, actor);
     return true;
   } catch (e) {
@@ -568,6 +583,12 @@ async function dispatch(ctx, req, res, url, sub, actor) {
   }
 
   /* ------------------------------ API Key ------------------------------ */
+  if (sub === '/keys/import' && method === 'POST') {
+    const { csv } = await readJson(req, Math.min(config.server.bodyLimitBytes, 256 * 1024));
+    const keys = importKeyConfigs(store, csv, actor, req.socket?.remoteAddress || null);
+    sendJson(res, 201, { keys });
+    return;
+  }
   if (sub === '/keys' && method === 'GET') {
     const win = dashboardWindow('7d');
     const includeDeleted = ['1', 'true', 'yes'].includes(String(q.get('include_deleted') || '').toLowerCase());
@@ -870,6 +891,7 @@ async function dispatch(ctx, req, res, url, sub, actor) {
         storage: { driver: config.storage.driver, path: config.storage.path, storeContent: config.storage.storeContent, logRetentionDays: config.storage.logRetentionDays },
         metering: config.metering,
         aggregation: config.aggregation,
+        debug: config.debug,
         observability: config.observability,
         upstream: { timeoutMs: config.upstream.timeoutMs, userAgent: config.upstream.userAgent, sessionHeader: config.upstream.sessionHeader },
         warnings: config.warnings,

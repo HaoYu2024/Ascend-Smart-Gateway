@@ -83,7 +83,8 @@ gateway → sqlite:  200ms 批量提交 request_logs + usage_hourly/daily
 | 不存 Prompt / 回答 | `store_content: false` 默认关闭 | ✅ |
 | 单容器、CPU 侧、无 K8s | `docker/Dockerfile` + 两套 compose | ✅ |
 | 高可用 / 多实例 | 未实现（V0.1 明确为单点，需保留回退路径） | ⏳ |
-| 智能调度 / 任务聚合 / 模型分级 | 未实现，预留逻辑模型层与流水字段 | ⏳ V0.4+ |
+| 智能调度 / 任务聚合 / 模型分级 | 未实现，预留逻辑模型层与流水字段；调测沙盒先提供**分流预演**与**Batch 聚合预演**（V0.14） | ⏳ V0.4+ |
+| 调测与可观测（页面 + 代码） | `src/debug/` + `/admin/api/debug/*` + `scripts/debug.mjs`，独立 `debug_runs` 不写业务流水 | ✅ V0.14 |
 
 ---
 

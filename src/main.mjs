@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env node
+#!/usr/bin/env node
 /**
  * 昇腾智能网关 V0.1 — 启动入口。
  *
@@ -25,9 +25,10 @@ import { Monitor } from './monitor.mjs';
 import { createGatewayServer } from './server.mjs';
 import { createDataSourceRegistry } from './data/source.mjs';
 import { EmergencyService } from './emergency/service.mjs';
+import { createSandbox } from './debug/index.mjs';
 import { randomToken, isoNow } from './util.mjs';
 
-const APP_VERSION = '0.13.4';
+const APP_VERSION = '0.14.0';
 const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 function parseArgs(argv) {
@@ -224,7 +225,16 @@ async function main() {
   const emergency = new EmergencyService({ store, config, dataDir: config.dataDir });
   emergency.start();
 
-  const ctx = { config, store, metering, registry, monitor, sources, sink, emergency, version: APP_VERSION, startedAt: Date.now() };
+  /**
+   * 调测沙盒：不启任何后台循环，只有请求进来才动。
+   * 与业务流量共用模型注册表与上游能力，但运行记录独立落库（debug_runs）。
+   */
+  const sandbox = createSandbox({ store, config, registry, metering, version: APP_VERSION });
+  const debugKeyCount = config.debug.enabled
+    ? store.listApiKeys({ debug: true, limit: 2000 }).filter((key) => key.status === 'active').length
+    : 0;
+
+  const ctx = { config, store, metering, registry, monitor, sources, sink, emergency, sandbox, version: APP_VERSION, startedAt: Date.now() };
   const server = createGatewayServer(ctx);
 
   await new Promise((resolve, reject) => {
@@ -248,6 +258,7 @@ async function main() {
     `  逻辑模型   : ${counts.models} 个 / 端点 ${counts.endpoints} 个 / 租户 ${counts.tenants} 个 / 业务 ${counts.businesses} 个`,
     `  请求流水   : ${counts.logs} 条${seedResult && !seedResult.skipped ? `（本次生成演示数据 ${seedResult.backfill?.requests ?? 0} 条）` : ''}`,
     `  应急通道   : ${config.emergency.enabled ? '已启用' : '未启用'}${config.emergency.mail.url ? ` · HTTP ${(() => { try { return new URL(config.emergency.mail.url).host; } catch { return '已配置'; } })()}` : ''}${config.emergency.smtp.host ? ` · SMTP ${config.emergency.smtp.host}:${config.emergency.smtp.port}` : ''}`,
+    `  调测沙盒   : ${config.debug.enabled ? `已启用 · 授权密钥 ${debugKeyCount} 个` : '已关闭（debug.enabled=false）'}`,
     '',
   ];
   if (counts.models === 0) {
@@ -279,6 +290,8 @@ async function main() {
         aggregationRetentionDays: config.aggregation.retentionDays,
       });
       if (result.logs > 0) log.info('清理过期流水', result);
+      const debugRuns = store.pruneDebugRuns({ retentionDays: config.debug.retentionDays });
+      if (debugRuns > 0) log.info('清理过期调测记录', { runs: debugRuns });
     } catch (e) {
       log.warn('清理过期数据失败', { error: e.message });
     }

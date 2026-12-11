@@ -323,6 +323,7 @@ curl -X POST http://127.0.0.1:8080/admin/api/models \
 | GET | `/admin/api/keys` | 密钥清单：归属名称 + 窗口用量 + 汇总（见下） |
 | POST | `/admin/api/keys` | 签发密钥，**一次性返回明文**；`scope` 可为 `project/tenant/global/invite`；有效期用 `validForDays` / `expiresOn`（见 3.3.2） |
 | GET | `/admin/api/keys/{id}` | 单个密钥的元数据（脱敏） |
+| POST | `/admin/api/keys/import` | 管理令牌鉴权，JSON 对象的 `csv` 字段为 UTF-8 CSV 文本，每批最多 100 条、64 KiB |
 | GET | `/admin/api/keys/{id}/usage?window=7d&bucket=day` | 单密钥用量：窗口/累计、趋势、模型/状态/端点分布、最近流水 |
 | POST | `/admin/api/keys/{id}/pause` | 暂停（可恢复）；body 可选 `{"reason":"计费对账"}` |
 | POST | `/admin/api/keys/{id}/resume` | 恢复已暂停的密钥 |
@@ -636,6 +637,63 @@ curl -X POST http://127.0.0.1:3334/admin/api/emergency/contacts/import \
 
 事件状态：`pending` / `delegated` / `sending` / `sent` / `partial` / `failed` / `suppressed` / `network_unavailable` / `acked`。
 无外网且集群内无人能联网时返回 `503 emergency_offline`，事件仍会落库。
+
+---
+
+### 3.8 调测沙盒（V0.14）
+
+完整设计与扩展方式见 [debug.md](debug.md) · 页面入口 `#/debug` · CLI `node scripts/debug.mjs`。
+
+鉴权与其它管理接口不同：平台管理员令牌、租户管理者令牌、**被授权调测的 API Key** 都可以进来，
+能力范围按 actor 收窄（租户身份只能模拟本租户）。`debug.enabled=false` 时全部 503 `debug_disabled`。
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/admin/api/debug/catalog` | 场景声明（含参数表）+ 可模拟身份 + 模型/端点/服务 + 限额 + 7 天统计 |
+| POST | `/admin/api/debug/run` | 执行一次调测（JSON） |
+| POST | `/admin/api/debug/run/stream` | 同上，SSE：`start` / `stage` / `delta` / `first-token` / `note` / `result` / `error` / `done` |
+| GET | `/admin/api/debug/runs?scenario=&status=&limit=&offset=` | 调测历史（租户身份只看本租户） |
+| GET | `/admin/api/debug/runs/{id}` | 历史详情：入参、结果、轨迹、性能 |
+| DELETE | `/admin/api/debug/runs/{id}` | 删除单条 |
+| DELETE | `/admin/api/debug/runs?scenario=` | 清空（仅平台管理员） |
+| GET | `/admin/api/debug/stats` | 近 7 天运行数 / 成功率 / 平均 TTFT / 按场景分布 |
+| GET | `/admin/api/debug/authorizations` | 调测授权清单 |
+| POST | `/admin/api/debug/authorizations` | 授权 / 取消：`{ keyId, enabled }` |
+
+`POST /run` 请求体：
+
+```json
+{
+  "scenarioId": "chat",
+  "identity": { "tenantId": "t001", "userId": "u003", "businessId": "b007" },
+  "modelId": "qwen-general",
+  "endpointId": "ep-qwen-general-openai",
+  "params": { "prompt": "你好", "stream": false, "maxTokens": 64 },
+  "stream": true
+}
+```
+
+约定：
+
+* `identity` 省略时取当前 actor 的默认身份（平台管理员取第一个可用租户）；
+* `identity.strict=false` 仅平台管理员可用：允许模拟尚未入库的身份，用于验证路由；
+* 参数/身份/模型错误返回 4xx；**场景执行失败返回 200 + `run.status="error"`**（失败本身是观察对象）；
+* `result.raw.request.headers` 中的凭据已脱敏，不回显上游密钥。
+
+```bash
+# 一次调测（非流式）
+curl -s -X POST http://127.0.0.1:3333/admin/api/debug/run \
+  -H "x-admin-token: $ADMIN" -H 'Content-Type: application/json' \
+  -d '{"scenarioId":"chat","modelId":"qwen-general","params":{"prompt":"你好","stream":false}}' \
+  | jq '{status: .run.status, ttft: .result.perf.ttftMs, content: .result.output.content}'
+
+# 授权某个 API Key 使用调测
+curl -s -X POST http://127.0.0.1:3333/admin/api/debug/authorizations \
+  -H "x-admin-token: $ADMIN" -H 'Content-Type: application/json' \
+  -d '{"keyId":"key_ab12cd","enabled":true}'
+```
+
+内置场景：`chat`、`protocol-convert`、`route-preview`、`batch`、`endpoint-probe`、`service-probe`。
 
 ---
 

@@ -51,6 +51,27 @@ const state = {
   pending: 0,
   forceAll: false,
   last: { experience: null, usage: null },
+  // 调测沙盒（V0.14）：目录、身份、场景参数、运行态与历史
+  debug: {
+    catalog: null,
+    scenarioId: '',
+    params: {},
+    identity: { tenantId: '', userId: '', businessId: '' },
+    modelId: '',
+    endpointId: '',
+    running: false,
+    liveText: '',
+    liveStages: [],
+    liveTtft: null,
+    result: null,
+    error: null,
+    done: null,
+    tab: 'result',
+    history: [],
+    historyTotal: 0,
+    historyLoading: false,
+    errorBanner: '',
+  },
 };
 
 const CACHE = {};
@@ -591,10 +612,10 @@ function navScope() {
   return (state.who && state.who.scope) || 'platform';
 }
 
-/** 租户管理者只看到「API Key」一个页面；平台管理员看全部 */
+/** 租户管理者只看到「API Key」与「调测沙盒」；平台管理员看全部 */
 function navAllows(pageKey) {
   if (navScope() !== 'tenant') return true;
-  return pageKey === 'keys';
+  return pageKey === 'keys' || pageKey === 'debug';
 }
 
 function renderSidebar() {
@@ -688,9 +709,10 @@ const PAGES = {
   logs: { title: '请求流水', sub: '逐请求审计与排查', group: '监控', icon: 'logs', window: true, render: renderLogs },
   experience: { title: '体验分析', sub: '用户 × 时间段 × 服务 / 模型 的时延与引擎指标', group: '监控', icon: 'chart', window: true, render: renderExperience },
   models: { title: '模型与服务', sub: '逻辑模型 · 端点 · 受控转发', group: '资源', icon: 'models', window: false, render: renderModels },
-  entities: { title: '租户与密钥', sub: '租户 → 用户 → 业务 → API Key', group: '资源', icon: 'entities', window: false, render: renderEntities },
-  keys: { title: 'API Key', sub: '生命周期 · 用量 · 归属', group: '资源', icon: 'key', window: true, render: renderKeys },
+  entities: { title: '租户与配发', sub: '配置身份、授权与签发', group: '资源', icon: 'entities', window: false, render: renderEntities },
+  keys: { title: '密钥治理', sub: '查看用量、管理状态与批量签发', group: '资源', icon: 'key', window: true, render: renderKeys },
   sla: { title: 'SLA', sub: '服务目标与达标评估', group: '资源', icon: 'sla', window: true, render: renderSla },
+  debug: { title: '调测沙盒', sub: '模拟任意身份 · 选模型 · 看结果与性能', group: '系统', icon: 'flask', window: false, render: renderDebug },
   status: { title: '系统状态', sub: '运行时 · 端点健康 · 四层监控', group: '系统', icon: 'status', window: false, render: renderStatus },
   settings: { title: '设置', sub: '生效配置 · 时钟偏差 · 应急密钥', group: '系统', icon: 'settings', window: false, render: renderSettings },
 };
@@ -2720,15 +2742,12 @@ function entitiesHtml(d) {
   const tenants = d.tenants || [];
   const users = d.users || [];
   const businesses = d.businesses || [];
-  const keys = d.keys || [];
   const activeTenant = tenants.find((t) => t.id === d.tenantId) || null;
 
   const policyChip = (kind, id, enabled, onLabel, offLabel) => `<button type="button"
     class="policy-chip${enabled ? ' on' : ''}" data-action="policy-toggle"
     data-kind="${esc(kind)}" data-id="${esc(id)}" data-enabled="${enabled ? '1' : '0'}"
     title="点击切换">${enabled ? esc(onLabel) : esc(offLabel)}</button>`;
-
-  const scopePill = keyScopePill;
 
   const tenantList = tenants.length
     ? `<div class="entity-list">${tenants
@@ -2836,18 +2855,18 @@ function entitiesHtml(d) {
   const userOptions = users.map((u) => `<option value="${esc(u.id)}">${esc(u.id)} · ${esc(u.name)}</option>`).join('');
   const bizOptions = businesses.map((b) => `<option value="${esc(b.id)}">${esc(b.id)} · ${esc(b.name)}</option>`).join('');
   const scopeOptions = [
-    ['project', '项目密钥（默认，绑定业务）'],
-    ['tenant', '租户超级密钥（代表本租户任意业务）'],
+    ['project', '用户专用（绑定用户和业务）'],
+    ['tenant', '租户共享（本租户内跨业务）'],
     ['global', '平台全局密钥（所有租户 / 所有模型）'],
     ['invite', '自助邀请码（24 小时，一次性）'],
   ].map(([value, label]) => `<option value="${value}">${label}</option>`).join('');
   const keyForm = activeTenant && users.length && businesses.length
     ? `<form class="mini-form" data-form="key">
       <div class="row-2">
-        <select class="select" name="userId" required>${userOptions}</select>
-        <select class="select" name="businessId" required>${bizOptions}</select>
+        <label class="field"><span>归属用户</span><select class="select" name="userId" required>${userOptions}</select></label>
+        <label class="field"><span>默认业务</span><select class="select" name="businessId" required>${bizOptions}</select></label>
       </div>
-      <select class="select" name="scope">${scopeOptions}</select>
+      <label class="field"><span>配发范围</span><select class="select" name="scope">${scopeOptions}</select></label>
       ${validityFieldsHtml()}
       <input class="input" name="label" placeholder="用途标签（如：生产密钥 / 王工的测试密钥）" />
       <button class="btn btn-sm btn-primary" type="submit">${iconSvg('key', 13)} 签发</button>
@@ -2856,14 +2875,10 @@ function entitiesHtml(d) {
     </form>`
     : `<p class="small dim mt-12">签发密钥需要该租户下至少一个用户和一个业务。</p>`;
 
-  const keyTable = keys.length
-    ? keyTableHtml(keys, { showTenant: false })
-    : emptyState({ title: '该租户还没有 API Key', desc: '签发后明文只返回一次，请立即保存。', icon: 'key' });
-
   const keyBody = activeTenant
-    ? `${keyBanner}${keyForm}<div class="mt-16">${keyTable}</div>
+    ? `${keyBanner}${keyForm}
        <p class="note mt-16">网关只保存密钥哈希与掩码；明文仅在签发时返回一次，丢失后需吊销并重新签发。暂停、吊销与删除都会即时生效，正在进行的请求不会中断。
-       更完整的用量视图在 <a href="#/keys">API Key</a> 页面（按窗口查看请求、Token、成功率并导出审计结论）。
+       前往<a href="#/keys">密钥治理</a>查看已发密钥、统计用量或批量导入配置。
        邀请码可由申请人在 <a href="/apply/" target="_blank" rel="noreferrer">/apply/</a> 页面自助换取项目密钥。</p>`
     : `<div class="mt-16">${emptyState({
         title: '尚未创建租户',
@@ -2873,7 +2888,7 @@ function entitiesHtml(d) {
 
   return [
     pageHead({
-      title: '租户与密钥',
+      title: '租户与配发',
       sub: `<span>三级业务身份：租户 tenant → 用户 user → 业务 business</span><span class="sep">·</span><span class="mono">t001-u003-b007-&lt;secret&gt;</span>`,
       actions: `${activeTenant ? `<span class="head-note">${iconSvg('entities', 13)} 当前租户 ${esc(activeTenant.id)} · ${esc(activeTenant.name)}</span>` : ''}
         <a class="btn btn-sm" href="#/keys">${iconSvg('key', 13)} 密钥治理</a>`,
@@ -2890,12 +2905,11 @@ function entitiesHtml(d) {
         <section class="card">
           <div class="card-head">
             <div>
-              <h2 class="card-title">API Key</h2>
-              <p class="card-hint">本页只显示当前租户的密钥（${keys.length} 个）；全平台 ${num(d.platformTotal) || keys.length} 个里其余租户的密钥在 <a href="#/keys">API Key 治理页</a> 查看。形如 t001-u003-b007-&lt;secret&gt;，数据库只存哈希 · 用量为${esc(WINDOW_TEXT[state.window] || state.window)}</p>
+              <h2 class="card-title">为所选租户配发密钥</h2>
+              <p class="card-hint">管理员按项目需求选择配发范围。</p>
             </div>
-            <span class="badge" title="当前租户 ${keys.length} 个，全平台 ${num(d.platformTotal) || keys.length} 个">${keys.length} 个</span>
           </div>
-          ${keyBody}
+          ${keyScopeGuide()}${keyBody}
         </section>
       </div>
     </div>`,
@@ -2913,18 +2927,15 @@ async function renderEntities() {
       if (!tenantId || !tenants.some((t) => t.id === tenantId)) tenantId = tenants.length ? tenants[0].id : '';
       state.tenantId = tenantId || null;
       if (!tenantId) return { tenants, tenantId: '', users: [], businesses: [], keys: [] };
-      const [userPayload, businessPayload, keyPayload] = await Promise.all([
+      const [userPayload, businessPayload] = await Promise.all([
         api(`/users${qs({ tenant_id: tenantId })}`),
         api(`/businesses${qs({ tenant_id: tenantId })}`),
-        api(`/keys${qs({ tenant_id: tenantId, window: state.window })}`),
       ]);
       return {
         tenants,
         tenantId,
         users: userPayload.users || [],
         businesses: businessPayload.businesses || [],
-        keys: keyPayload.keys || [],
-        platformTotal: keyPayload.summary ? keyPayload.summary.platformTotal : null,
       };
     },
     render: (d) => {
@@ -2936,8 +2947,8 @@ async function renderEntities() {
 
 /* ------------------------------ API Key 治理 ------------------------------ */
 const KEY_SCOPE_META = {
-  project: ['项目', 'muted'],
-  tenant: ['租户超级', 'warn'],
+  project: ['用户专用', 'muted'],
+  tenant: ['租户共享', 'warn'],
   global: ['平台全局', 'danger'],
   invite: ['邀请码', 'info'],
 };
@@ -2947,6 +2958,60 @@ const KEY_STATUS_META = {
   revoked: ['已吊销', 'muted'],
   deleted: ['已删除', 'muted'],
 };
+
+function keyScopeGuide() {
+  return `<dl class="key-scope-guide"><dt>用户专用</dt><dd>每位用户按业务单独领用。请求和 Token 记到绑定的用户与业务，可按人核算。</dd>
+    <dt>租户共享</dt><dd>管理员可分给同租户多个使用者，调用时可指定本租户业务。流水记录实际业务和密钥的归属用户，多人共用时无法区分实际调用人。</dd></dl>`;
+}
+
+function openKeyImport() {
+  const { layer } = openModal(`<div class="modal-head"><h2 class="modal-title">从 CSV 批量配发密钥</h2></div>
+    <form class="mini-form" data-form="key-import"><div class="modal-body">
+      <p>每条配置签发一把新密钥。请填写已有租户、用户和业务的 ID，管理员按项目需求配发。</p>
+      <p class="note">scope 填 project 表示用户专用${navScope() === 'tenant' ? '。当前令牌仅可配发本租户的用户专用密钥。' : '，填 tenant 表示租户共享。共享密钥需要先启用租户的超级密钥授权。'}</p>
+      <p>label 和 expires_on 可留空。有效日期格式为 YYYY-MM-DD，留空表示永久有效。</p>
+      <button class="btn btn-sm" type="button" data-template>下载 CSV 模板</button>
+      <label class="field"><span>选择 UTF-8 CSV（最多 100 条，64 KiB）</span>
+        <input class="input" type="file" name="csv" accept=".csv,text/csv" required></label>
+      <p class="note" role="status">任一条配置有误，整批取消。完成后请保存签发结果中的明文。</p>
+    </div><div class="modal-foot"><button class="btn" type="button" data-modal-close>取消</button>
+      <button class="btn btn-primary" type="submit">导入并签发</button></div></form>`);
+  layer.querySelector('[data-template]').onclick = () => downloadBlob(new Blob([
+    '\uFEFFtenant_id,user_id,business_id,scope,label,expires_on\r\nt001,u001,b001,project,示例用途,\r\n',
+  ], { type: 'text/csv;charset=utf-8' }), 'key-config.csv');
+}
+
+async function submitKeyImport(form) {
+  const submit = form.querySelector('[type=submit]');
+  if (submit.disabled) return;
+  const file = form.elements.csv.files[0];
+  const status = form.querySelector('[role=status]');
+  if (!file || file.size > 65536) {
+    status.textContent = '请选择 64 KiB 以内的 CSV 文件。';
+    return;
+  }
+  const token = state.token;
+  submit.disabled = true;
+  try {
+    const csv = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer());
+    if (!form.isConnected || state.token !== token) return;
+    const { keys } = await api('/keys/import', { method: 'POST', body: { csv } });
+    if (state.token !== token) return;
+    closeModal();
+    const { layer } = openModal(`<div class="modal-head"><h2 class="modal-title">已签发 ${keys.length} 把密钥</h2></div>
+      <div class="modal-body"><p>下载结果按配置顺序列出归属和明文。请妥善分发，关闭后无法再次下载明文。</p></div>
+      <div class="modal-foot"><button class="btn btn-primary" data-save>下载密钥结果（JSON）</button>
+      <button class="btn" data-modal-close>关闭</button></div>`);
+    layer.querySelector('[data-save]').onclick = () => downloadBlob(new Blob([JSON.stringify(keys, null, 2)],
+      { type: 'application/json' }), 'issued-keys.json');
+    if (state.route === 'keys') await renderKeys();
+  } catch (err) {
+    status.textContent = err instanceof TypeError ? '无法按 UTF-8 读取文件。' :
+      err.code === 'network' ? '连接中断，请先查看密钥清单确认签发结果，再决定是否重新导入。' : err.message;
+  } finally {
+    submit.disabled = false;
+  }
+}
 
 function keyScopePill(scope) {
   const [label, tone] = KEY_SCOPE_META[scope] || KEY_SCOPE_META.project;
@@ -3079,7 +3144,7 @@ function keyTableHtml(keys, { showTenant = true } = {}) {
   return `<div class="table-wrap" style="max-height:none">
     <table class="table key-table">
       <thead><tr>
-        <th>密钥</th><th>类型</th>${showTenant ? '<th>归属</th>' : ''}<th>状态</th>
+        <th>密钥</th><th>配发范围</th><th>归属用户与业务</th><th>状态</th>
         <th class="num">窗口请求</th><th class="num">Token</th><th class="num">成功率</th>
         <th>最近调用</th><th class="action-col">操作</th>
       </tr></thead>
@@ -3096,7 +3161,8 @@ function keyTableHtml(keys, { showTenant = true } = {}) {
           </div>
         </td>
         <td>${keyScopePill(key.scope)}</td>
-        ${showTenant ? `<td><div class="cell-name"><span class="name">${text(key.tenantName || key.tenantId)}</span><span class="cell-sub mono">${esc(keyOwnerText(key))}</span></div></td>` : ''}
+        <td><div class="cell-name">${showTenant ? `<span class="name">${text(key.tenantName || key.tenantId)}</span>` : ''}
+          <span class="cell-sub">${esc(keyOwnerText(key))}</span>${key.scope === 'tenant' ? '<span class="cell-sub">共享调用按归属账号记录</span>' : ''}</div></td>
         <td>
           <div class="cell-name">
             ${keyStatusPill(key)}
@@ -3187,7 +3253,7 @@ function keysHtml(d) {
   const filters = `<form class="filter-bar" data-form="key-filters">
     ${tenantManager ? '' : selectField('租户', 'tenant_id', state.keys.tenantId, [['', '全部租户'], ...tenants.map((t) => [t.id, `${t.name} · ${t.id}`])])}
     ${selectField('状态', 'status', state.keys.status, [['', '全部状态'], ['active', '活跃'], ['expiring', '7 天内到期'], ['expired', '已过期'], ['paused', '已暂停'], ['revoked', '已吊销'], ['deleted', '已删除']])}
-    ${selectField('类型', 'scope', state.keys.scope, [['', '全部类型'], ['project', '项目'], ['tenant', '租户超级'], ['global', '平台全局'], ['invite', '邀请码']])}
+    ${selectField('配发范围', 'scope', state.keys.scope, [['', '全部范围'], ...Object.entries(KEY_SCOPE_META).map(([id, [name]]) => [id, name])])}
     <label class="field grow"><span>搜索</span>
       <input class="input" name="q" value="${esc(state.keys.search)}" placeholder="掩码 / 标签 / 租户 / 用户 / 业务" />
     </label>
@@ -3207,7 +3273,7 @@ function keysHtml(d) {
             <select class="select" name="businessId" required>${businesses.map((b) => `<option value="${esc(b.id)}">${esc(b.id)} · ${esc(b.name)}</option>`).join('')}</select>
           </div>
           <div class="row-2">
-            <select class="select" name="scope"><option value="project">项目密钥</option><option value="invite">自助邀请码（24h 一次性）</option></select>
+            <select class="select" name="scope"><option value="project">用户专用（绑定业务）</option><option value="invite">自助邀请码（24h 一次性）</option></select>
             <input class="input" name="label" placeholder="用途标签（可选）" />
           </div>
           ${validityFieldsHtml()}
@@ -3222,9 +3288,8 @@ function keysHtml(d) {
     pageHead({
       title: tenantManager ? '本租户 API Key' : 'API Key 治理',
       sub: windowSub(win, `<span>${tenantManager ? `租户 ${esc(d.scope.tenantId)}` : `${fmtInt(summary.total)} 个密钥`} · 当前 ${fmtInt(keys.length)} 条</span>${d.clock ? `<span class="sep">·</span>${clockText(d.clock)}` : ''}`),
-      actions: tenantManager
-        ? ''
-        : `<a class="btn btn-sm btn-primary" href="#/entities">${iconSvg('plus', 13)} 签发密钥</a>`,
+      actions: `<button type="button" class="btn" data-action="key-import">CSV 批量配发</button>
+        ${tenantManager ? '' : '<a class="btn btn-sm btn-primary" href="#/entities">单条配发</a>'}`,
     }),
     keysSummaryCards(summary),
     filters,
@@ -3243,11 +3308,11 @@ function keysHtml(d) {
             title: '没有匹配的密钥',
             desc: state.keys.status || state.keys.scope || state.keys.search || state.keys.tenantId
               ? '调整筛选条件后再试；已删除的密钥需要选择「已删除」状态才能看到。'
-              : '先在「租户与密钥」页面创建三级身份并签发密钥。',
+              : '请管理员为租户、用户和业务配发密钥。',
             icon: 'key',
             actionHtml: tenantManager ? '' : '<a class="btn btn-sm btn-primary" href="#/entities">去签发</a>',
           })}
-      <p class="note mt-16">网关只保存密钥哈希与掩码，明文仅在签发时返回一次。暂停 / 吊销 / 删除都会记账到审计日志；有调用流水的密钥不能物理删除，避免对账出现无主流水。</p>
+      ${keyScopeGuide()}
     </section>`,
   ].join('');
 }
@@ -5231,16 +5296,1163 @@ function closeDrawer() {
   document.body.style.overflow = '';
 }
 
+/* =============================================================================
+ * 调测沙盒（V0.14）
+ *
+ * 这个页面刻意不做"写死表单"：左侧的身份、模型、场景、参数全部来自后端
+ * /admin/api/debug/catalog 的场景声明；右侧结果按 resultKind 选择渲染器。
+ *
+ * 因此后续新增能力（业务分流策略、自动 Batch 调度、灰度路由……）时：
+ *   1. 后端注册新场景（src/debug/scenarios/*.mjs）；
+ *   2. 若沿用已有 resultKind（chat / route / batch / probe / convert），前端零改动；
+ *   3. 只有全新的结果形态才需要在 DEBUG_RESULT_RENDERERS 里补一个函数。
+ * ========================================================================== */
+
+let debugAbort = null;
+
+/** 结果渲染器注册表：key = 后端场景声明里的 resultKind */
+const DEBUG_RESULT_RENDERERS = {
+  chat: debugChatResult,
+  route: debugRouteResult,
+  batch: debugBatchResult,
+  probe: debugProbeResult,
+  convert: debugConvertResult,
+  generic: debugGenericResult,
+};
+
+function dbgState() {
+  return state.debug;
+}
+
+function debugCatalog() {
+  return dbgState().catalog;
+}
+
+function debugScenario(id) {
+  const catalog = debugCatalog();
+  if (!catalog || !catalog.scenarios.length) return null;
+  const wanted = id === undefined ? dbgState().scenarioId : id;
+  return catalog.scenarios.find((item) => item.id === wanted) || catalog.scenarios[0];
+}
+
+/** 场景参数默认值（布尔一律给 false，数字允许为空） */
+function debugScenarioDefaults(scenario) {
+  const params = {};
+  for (const field of (scenario && scenario.params) || []) {
+    if (field.type === 'boolean') params[field.name] = field.default === true;
+    else if (field.default === undefined || field.default === null) params[field.name] = '';
+    else params[field.name] = field.default;
+  }
+  return params;
+}
+
+function debugEndpoints() {
+  const catalog = debugCatalog();
+  const model = ((catalog && catalog.options.models) || []).find((item) => item.id === dbgState().modelId);
+  return model ? model.endpoints || [] : [];
+}
+
+function debugUsersOfTenant(tenantId) {
+  const catalog = debugCatalog();
+  return ((catalog && catalog.options.users) || [])
+    .filter((user) => user.tenantId === tenantId && user.status === 'active');
+}
+
+function debugBusinessesOfTenant(tenantId) {
+  const catalog = debugCatalog();
+  return ((catalog && catalog.options.businesses) || [])
+    .filter((business) => business.tenantId === tenantId && business.status === 'active');
+}
+
+/** 把本地选择对齐到目录：失效的身份/模型/端点回落到默认值，场景参数补默认值 */
+function applyDebugDefaults(catalog) {
+  const d = dbgState();
+  if (!catalog.scenarios.length) {
+    d.scenarioId = '';
+    d.params = {};
+    return;
+  }
+  const scenario = catalog.scenarios.find((item) => item.id === d.scenarioId)
+    || catalog.scenarios.find((item) => item.id === catalog.defaults.scenarioId)
+    || catalog.scenarios[0];
+  if (scenario.id !== d.scenarioId || !d.params || Object.keys(d.params).length === 0) {
+    d.params = debugScenarioDefaults(scenario);
+  }
+  d.scenarioId = scenario.id;
+
+  const tenants = catalog.options.tenants;
+  if (!tenants.some((tenant) => tenant.id === d.identity.tenantId)) {
+    d.identity.tenantId = catalog.defaults.tenantId || (tenants[0] && tenants[0].id) || '';
+  }
+  const users = debugUsersOfTenant(d.identity.tenantId);
+  if (!users.some((user) => user.id === d.identity.userId)) {
+    d.identity.userId = users.some((user) => user.id === catalog.defaults.userId)
+      ? catalog.defaults.userId
+      : (users[0] && users[0].id) || '';
+  }
+  const businesses = debugBusinessesOfTenant(d.identity.tenantId);
+  if (!businesses.some((business) => business.id === d.identity.businessId)) {
+    d.identity.businessId = businesses.some((business) => business.id === catalog.defaults.businessId)
+      ? catalog.defaults.businessId
+      : (businesses[0] && businesses[0].id) || '';
+  }
+  const models = catalog.options.models.filter((model) => model.enabled);
+  if (!models.some((model) => model.id === d.modelId)) {
+    d.modelId = models.some((model) => model.id === catalog.defaults.modelId)
+      ? catalog.defaults.modelId
+      : (models[0] && models[0].id) || '';
+  }
+  if (d.endpointId && !debugEndpoints().some((endpoint) => endpoint.id === d.endpointId)) {
+    d.endpointId = '';
+  }
+}
+
+async function ensureDebugCatalog(force = false) {
+  const d = dbgState();
+  if (d.catalog && !force) return d.catalog;
+  const [catalog, history] = await Promise.all([
+    api('/debug/catalog'),
+    api('/debug/runs?limit=10').catch(() => ({ runs: [], total: 0 })),
+  ]);
+  d.catalog = catalog;
+  d.history = history.runs || [];
+  d.historyTotal = history.total || 0;
+  applyDebugDefaults(catalog);
+  return catalog;
+}
+
+async function refreshDebugHistory() {
+  const payload = await api('/debug/runs?limit=10').catch(() => null);
+  if (!payload) return;
+  dbgState().history = payload.runs || [];
+  dbgState().historyTotal = payload.total || 0;
+}
+
+/* ------------------------------ 页面骨架 ------------------------------ */
+
+async function renderDebug({ force = false } = {}) {
+  const d = dbgState();
+  if (!d.catalog) setMain(skeletonPage({ kpis: 0, rows: 8 }));
+  let catalog;
+  try {
+    catalog = await ensureDebugCatalog(force);
+  } catch (err) {
+    if (err.status === 401) return;
+    setMain(debugUnavailableHtml(err));
+    return;
+  }
+  if (state.route !== 'debug') return;
+  setMain(debugPageHtml(catalog));
+}
+
+function debugUnavailableHtml(err) {
+  const code = err && err.code;
+  const hint = code === 'debug_disabled'
+    ? '调测沙盒在配置里被关闭了（debug.enabled=false）。改配置文件后重启网关即可，不需要清库。'
+    : code === 'debug_not_authorized'
+      ? '当前 API Key 未被授权调测。请平台（或本租户）管理员在「调测沙盒 → 授权用户」里打开该 Key 的调测权限。'
+      : code === 'debug_scope_denied'
+        ? '当前令牌没有这个范围的调测权限（租户管理者只能模拟本租户）。'
+        : (err && err.message) || '调测沙盒不可用';
+  return `${pageHead({ title: '调测沙盒', sub: '模拟任意身份 · 选模型 · 看结果与性能' })}
+    <div class="card error-card">
+      <span class="err-icon">${iconSvg('alert', 20)}</span>
+      <div class="flex-1">
+        <strong>无法打开调测沙盒</strong>
+        <p>${esc(hint)}</p>
+        ${code ? `<p class="small dim">错误码：<code>${esc(code)}</code></p>` : ''}
+      </div>
+      <button type="button" class="btn btn-sm" data-action="retry">重试</button>
+    </div>`;
+}
+
+function debugActorLabel(actor) {
+  if (!actor) return '—';
+  if (actor.role === 'admin') return '平台管理员';
+  if (actor.role === 'tenant_admin') return `租户管理者 · ${actor.tenantId || ''}`;
+  return `授权用户 · ${actor.tenantId || ''}`;
+}
+
+function debugPageHtml(catalog) {
+  const d = dbgState();
+  const scenario = debugScenario();
+  const banners = [];
+  if (!catalog.capabilities.canSimulateAnyTenant) {
+    banners.push(`<div class="inline-note">${iconSvg('info', 14)}<span>当前身份 <b>${esc(debugActorLabel(catalog.actor))}</b> 只能模拟本租户（${esc(catalog.actor.tenantId || '—')}）内的用户与业务。</span></div>`);
+  }
+  if (catalog.limits.storeContent === false) {
+    banners.push(`<div class="inline-note">${iconSvg('info', 14)}<span>debug.store_content=false：调测历史只保留性能与用量，不保留 Prompt 与回答正文。</span></div>`);
+  }
+  return `${pageHead({
+    title: '调测沙盒',
+    sub: `${esc(catalog.profile)} · ${esc(debugActorLabel(catalog.actor))} · ${catalog.scenarios.length} 个场景`,
+    actions: `<button type="button" class="btn btn-sm" data-action="debug-refresh">${iconSvg('refresh', 13)} 刷新目录</button>`,
+    note: `<span class="head-note">${iconSvg('flask', 13)} 真实链路 · 不写业务流水</span>`,
+  })}
+  ${banners.join('')}
+  <div class="debug-layout">
+    <div class="debug-side">
+      ${debugIdentityCard(catalog)}
+      ${debugScenarioCard(catalog, scenario)}
+    </div>
+    <div class="debug-main">
+      ${debugResultCard(scenario)}
+      ${debugHistoryCard()}
+      ${debugAuthCard(catalog)}
+    </div>
+  </div>`;
+}
+
+function debugIdentityCard(catalog) {
+  const d = dbgState();
+  const tenants = catalog.options.tenants;
+  const users = debugUsersOfTenant(d.identity.tenantId);
+  const businesses = debugBusinessesOfTenant(d.identity.tenantId);
+  const models = catalog.options.models.filter((model) => model.enabled);
+  const endpoints = debugEndpoints();
+  const tenantLocked = !catalog.capabilities.canSimulateAnyTenant;
+  const option = (value, label, selected) => `<option value="${esc(value)}"${selected ? ' selected' : ''}>${esc(label)}</option>`;
+  return `<div class="card">
+    <div class="card-head">
+      <div>
+        <div class="card-title">模拟身份与模型</div>
+        <div class="card-hint">调测不需要真实 API Key，但权限判定仍按所选身份执行</div>
+      </div>
+    </div>
+    <div class="form-grid">
+      <label class="field"><span>租户${tenantLocked ? '（已锁定）' : ''}</span>
+        <select class="select" data-action="debug-identity" data-field="tenantId"${tenantLocked ? ' disabled' : ''}>
+          ${tenants.map((tenant) => option(tenant.id, `${tenant.name} · ${tenant.id}`, tenant.id === d.identity.tenantId)).join('')}
+        </select>
+      </label>
+      <label class="field"><span>用户</span>
+        <select class="select" data-action="debug-identity" data-field="userId">
+          ${users.length ? users.map((user) => option(user.id, `${user.name} · ${user.id}`, user.id === d.identity.userId)).join('') : '<option value="">（本租户没有可用用户）</option>'}
+        </select>
+      </label>
+      <label class="field"><span>业务</span>
+        <select class="select" data-action="debug-identity" data-field="businessId">
+          ${businesses.length ? businesses.map((business) => option(business.id, `${business.name} · ${business.id}`, business.id === d.identity.businessId)).join('') : '<option value="">（本租户没有可用业务）</option>'}
+        </select>
+      </label>
+      <label class="field"><span>逻辑模型</span>
+        <select class="select" data-action="debug-model">
+          ${models.length ? models.map((model) => option(model.id, `${model.id} · ${model.endpoints.length} 端点`, model.id === d.modelId)).join('') : '<option value="">（还没有可用模型）</option>'}
+        </select>
+      </label>
+      <label class="field full"><span>指定端点（可选）</span>
+        <select class="select" data-action="debug-endpoint">
+          <option value=""${d.endpointId ? '' : ' selected'}>自动：按权重轮询 + 健康度决定</option>
+          ${endpoints.map((endpoint) => option(endpoint.id, `${endpoint.id} · ${endpoint.protocol} · ${endpoint.health}${endpoint.enabled ? '' : ' · 已停用'}`, endpoint.id === d.endpointId)).join('')}
+        </select>
+      </label>
+    </div>
+    <p class="small dim">身份决定模型可见性与计量归属；指定端点用于复现「必须命中某个后端」的问题。</p>
+  </div>`;
+}
+
+function debugScenarioCard(catalog, scenario) {
+  const d = dbgState();
+  if (!scenario) {
+    return `<div class="card">${emptyState({ title: '没有已注册的调测场景', desc: '检查 src/debug/scenarios/ 是否注册成功。', icon: 'flask' })}</div>`;
+  }
+  const grouped = catalog.groups.map((group) => {
+    const items = catalog.scenarios.filter((item) => item.group === group);
+    return `<div class="debug-group">
+      <div class="debug-group-title">${esc(group)}</div>
+      <div class="debug-scenario-grid">
+        ${items.map((item) => `<button type="button" class="debug-scenario${item.id === scenario.id ? ' active' : ''}" data-action="debug-scenario" data-scenario="${esc(item.id)}">
+          <span class="ds-title">${esc(item.title)}</span>
+          <span class="ds-sub">${esc(item.description)}</span>
+        </button>`).join('')}
+      </div>
+    </div>`;
+  }).join('');
+  return `<div class="card">
+    <div class="card-head">
+      <div><div class="card-title">调测场景</div><div class="card-hint">${esc(scenario.description)}</div></div>
+      <div class="card-actions">
+        ${pill(scenario.resultKind, 'info')}
+        ${scenario.supportsStream ? pill('流式', 'success') : ''}
+      </div>
+    </div>
+    ${grouped}
+    <form class="mini-form" data-form="debug-run" autocomplete="off">
+      <div class="form-grid">
+        ${scenario.params.map((field) => debugField(field, catalog)).join('')}
+      </div>
+      ${scenario.notes && scenario.notes.length ? `<ul class="bullets debug-notes">${scenario.notes.map((note) => `<li>${esc(note)}</li>`).join('')}</ul>` : ''}
+      <div class="form-actions">
+        <button class="btn btn-primary" type="submit"${d.running ? ' disabled' : ''}>${iconSvg('play', 14)} ${d.running ? '执行中…' : '执行调测'}</button>
+        ${d.running ? '<button class="btn btn-danger" type="button" data-action="debug-cancel">停止</button>' : ''}
+        <span class="spacer"></span>
+        <span class="small dim">超时上限 ${fmtInt(catalog.limits.timeoutMs)} ms · 结果不写入业务流水</span>
+      </div>
+    </form>
+  </div>`;
+}
+
+/** 参数控件：新增字段类型时在这里补一个 case（后端 PARAM_TYPES 同步） */
+function debugField(field, catalog) {
+  const d = dbgState();
+  const value = d.params[field.name];
+  const full = field.full || field.type === 'textarea' || field.type === 'json' ? ' full' : '';
+  const hint = field.hint ? `<span class="hint">${esc(field.hint)}</span>` : '';
+  const required = field.required ? ' <b class="dbg-req">*</b>' : '';
+  const name = esc(field.name);
+  const label = esc(field.label);
+  switch (field.type) {
+    case 'textarea':
+      return `<label class="field${full}"><span>${label}${required}</span>
+        <textarea class="textarea" name="${name}" rows="${field.rows || 4}" placeholder="${esc(field.placeholder || '')}">${esc(value == null ? '' : value)}</textarea>${hint}</label>`;
+    case 'json':
+      return `<label class="field${full}"><span>${label}${required}</span>
+        <textarea class="textarea mono" name="${name}" rows="${field.rows || 6}" placeholder="${esc(field.placeholder || '{ }')}">${esc(typeof value === 'string' ? value : JSON.stringify(value == null ? {} : value, null, 2))}</textarea>${hint}</label>`;
+    case 'number':
+      return `<label class="field"><span>${label}${required}</span>
+        <input class="input" type="number" name="${name}" value="${value === '' || value == null ? '' : esc(value)}"
+          ${field.min === undefined ? '' : `min="${field.min}"`} ${field.max === undefined ? '' : `max="${field.max}"`} step="${field.step || 1}"
+          placeholder="${esc(field.placeholder || '')}" />${hint}</label>`;
+    case 'boolean':
+      return `<label class="check${full}"><input type="checkbox" name="${name}"${value ? ' checked' : ''} /> <span>${label}</span>${hint}</label>`;
+    case 'select':
+      return `<label class="field${full}"><span>${label}${required}</span>
+        <select class="select" name="${name}">
+          ${(field.options || []).map((option) => `<option value="${esc(option.value)}"${String(value) === String(option.value) ? ' selected' : ''}>${esc(option.label)}</option>`).join('')}
+        </select>${hint}</label>`;
+    case 'endpoint': {
+      const endpoints = debugEndpoints();
+      return `<label class="field${full}"><span>${label}${required}</span>
+        <select class="select" name="${name}">
+          <option value=""${d.endpointId ? '' : ' selected'}>自动（按权重轮询）</option>
+          ${endpoints.map((endpoint) => `<option value="${esc(endpoint.id)}"${endpoint.id === d.endpointId ? ' selected' : ''}>${esc(endpoint.id)} · ${esc(endpoint.health)}</option>`).join('')}
+        </select>${hint}</label>`;
+    }
+    case 'service': {
+      const services = (catalog.options.services || []);
+      return `<label class="field${full}"><span>${label}${required}</span>
+        <select class="select" name="${name}">
+          <option value=""${value ? '' : ' selected'}>全部服务</option>
+          ${services.map((service) => `<option value="${esc(service.id)}"${service.id === value ? ' selected' : ''}>${esc(service.name || service.id)} · ${esc(service.id)}</option>`).join('')}
+        </select>${hint}</label>`;
+    }
+    case 'model': {
+      const models = catalog.options.models.filter((model) => model.enabled);
+      return `<label class="field${full}"><span>${label}${required}</span>
+        <select class="select" name="${name}">
+          ${models.map((model) => `<option value="${esc(model.id)}"${model.id === value ? ' selected' : ''}>${esc(model.id)}</option>`).join('')}
+        </select>${hint}</label>`;
+    }
+    default:
+      return `<label class="field${full}"><span>${label}${required}</span>
+        <input class="input" type="text" name="${name}" value="${esc(value == null ? '' : value)}" placeholder="${esc(field.placeholder || '')}" />${hint}</label>`;
+  }
+}
+
+/* ------------------------------ 结果区 ------------------------------ */
+
+function debugRunStatusPill(run) {
+  if (!run) return '';
+  const map = { success: ['成功', 'success'], error: ['失败', 'danger'] };
+  const hit = map[run.status] || [run.status || '—', 'muted'];
+  return pill(hit[0], hit[1]);
+}
+
+function debugResultCard(scenario) {
+  const d = dbgState();
+  const sub = d.result
+    ? `${esc(d.result.run.scenarioTitle)} · ${esc(d.result.run.id)} · ${fmtTime(d.result.run.createdAt)}`
+    : d.running ? '请求已发出，等待上游…' : '执行后在这里查看回答、性能与轨迹';
+  const actions = d.running
+    ? `${pill('执行中', 'warn')}<button type="button" class="btn btn-sm btn-danger" data-action="debug-cancel">${iconSvg('close', 13)} 停止</button>`
+    : d.result ? debugRunStatusPill(d.result.run) : '';
+  const head = `<div class="card-head">
+      <div><div class="card-title">调测结果</div><div class="card-hint">${sub}</div></div>
+      <div class="card-actions">${actions}</div>
+    </div>`;
+  if (d.running) return `<div class="card">${head}${debugLiveHtml()}</div>`;
+  if (d.error && !d.result) {
+    return `<div class="card">${head}
+      <div class="error-card">
+        <span class="err-icon">${iconSvg('alert', 18)}</span>
+        <div class="flex-1"><strong>调测失败</strong><p>${esc(d.error.message || '未知错误')}</p>
+        ${d.error.code ? `<p class="small dim">错误码：<code>${esc(d.error.code)}</code></p>` : ''}</div>
+      </div>
+    </div>`;
+  }
+  if (!d.result) {
+    return `<div class="card">${head}${emptyState({
+      title: '还没有运行结果',
+      desc: '左侧选择场景与身份，点「执行调测」。流式场景会逐字出现在这里。',
+      icon: 'flask',
+      actionHtml: `<span class="small dim">也可以直接用脚本调测：node scripts/debug.mjs --scenario chat</span>`,
+    })}</div>`;
+  }
+  return `<div class="card">${head}${debugTabsHtml()}${debugResultBody(scenario)}</div>`;
+}
+
+function debugTabsHtml() {
+  const d = dbgState();
+  const tabs = [
+    ['result', '结果'],
+    ['perf', '性能'],
+    ['trace', '轨迹'],
+    ['raw', '原始报文'],
+  ];
+  return `<div class="seg-tabs">
+    ${tabs.map(([key, label]) => `<button type="button" class="seg-tab${d.tab === key ? ' active' : ''}" data-action="debug-tab" data-tab="${key}">${label}</button>`).join('')}
+  </div>`;
+}
+
+function debugResultBody(scenario) {
+  const d = dbgState();
+  const payload = (d.result && d.result.result) || {};
+  if (d.tab === 'perf') return debugPerfHtml(payload, d.result);
+  if (d.tab === 'trace') return debugTraceHtml(payload.trace || []);
+  if (d.tab === 'raw') return debugRawHtml(payload.raw || {});
+  const kind = (scenario && scenario.resultKind) || 'generic';
+  const render = DEBUG_RESULT_RENDERERS[kind] || DEBUG_RESULT_RENDERERS.generic;
+  return render(payload, d.result);
+}
+
+function debugLiveHtml() {
+  const d = dbgState();
+  return `<div class="debug-live-head">
+      <span class="dbg-live-dot"></span>
+      <span id="dbg-live-status">${d.liveText ? '正在生成…' : '等待首个事件…'}</span>
+      <span class="small dim" id="dbg-live-ttft">${d.liveTtft == null ? '' : `首字 ${fmtMs(d.liveTtft)}`}</span>
+      <span class="spacer"></span>
+      <span class="small dim" id="dbg-live-chars">${fmtInt(d.liveText.length)} 字符</span>
+    </div>
+    <div class="debug-live" id="dbg-live-content">${esc(d.liveText)}</div>
+    <div class="debug-trace" id="dbg-trace-live">
+      ${(d.liveStages || []).map((entry) => debugTraceRow(entry)).join('')}
+    </div>`;
+}
+
+function debugTraceRow(entry) {
+  const detail = entry.detail ? clip(JSON.stringify(entry.detail), 220) : '';
+  return `<div class="debug-trace-row">
+    <span class="mono dim">+${fmtNum(entry.at, 1)}ms</span>
+    <span class="debug-trace-name">${esc(entry.name)}</span>
+    <span class="debug-trace-detail mono">${esc(detail)}</span>
+  </div>`;
+}
+
+function clip(value, max) {
+  const text = value === null || value === undefined ? '' : String(value);
+  return text.length <= max ? text : `${text.slice(0, max)}…`;
+}
+
+function debugKpi(label, value, sub = '') {
+  return `<div class="debug-kpi">
+    <span class="debug-kpi-label">${esc(label)}</span>
+    <span class="debug-kpi-value">${value}</span>
+    ${sub ? `<span class="debug-kpi-sub">${esc(sub)}</span>` : ''}
+  </div>`;
+}
+
+function debugPerfHtml(payload, result) {
+  const perf = payload.perf || {};
+  const meta = (result && result.meta) || {};
+  const kpis = [
+    debugKpi('TTFT 首字', fmtMs(perf.ttftMs), '用户真正感知到的等待'),
+    debugKpi('TTFB 响应头', fmtMs(perf.ttfbMs), '含连接与排队'),
+    debugKpi('端到端', fmtMs(perf.latencyMs), perf.stream ? '流式' : '非流式'),
+    debugKpi('生成阶段', fmtMs(perf.generationMs), '首字之后的时间'),
+    debugKpi('输出速率', perf.tokensPerSecond == null ? '—' : `${fmtNum(perf.tokensPerSecond, 2)} tok/s`, '按生成阶段折算'),
+    debugKpi('输入 / 输出', `${fmtInt(perf.inputTokens)} / ${fmtInt(perf.outputTokens)}`, `用量来源 ${perf.usageSource || '—'}`),
+    debugKpi('流式事件', perf.chunks == null ? '—' : fmtInt(perf.chunks), '上游 chunk 数'),
+    debugKpi('运行总时长', fmtMs(meta.durationMs), '含网关侧开销'),
+  ];
+  const bars = debugStageBars(payload.trace || []);
+  return `<div class="debug-kpis">${kpis.join('')}</div>
+    ${perf.note ? `<p class="small dim">${esc(perf.note)}</p>` : ''}
+    ${bars}
+    <p class="small dim">口径：TTFT 指首个内容 token 到达浏览器侧；TTFB 指上游响应头返回。两者之差包含上游排队与 prefill。</p>`;
+}
+
+function debugStageBars(trace) {
+  if (!trace || trace.length < 2) return '';
+  const rows = [];
+  let max = 0;
+  for (let i = 1; i < trace.length; i += 1) {
+    const gap = Number(trace[i].at) - Number(trace[i - 1].at);
+    if (!Number.isFinite(gap) || gap < 0) continue;
+    max = Math.max(max, gap);
+    rows.push({ name: trace[i].name, gap, from: trace[i - 1].name });
+  }
+  if (!rows.length) return '';
+  return `<div class="debug-bars">
+    <div class="debug-bars-title">阶段耗时</div>
+    ${rows.map((row) => `<div class="debug-bar-row">
+      <span class="debug-bar-label">${esc(row.name)}</span>
+      <span class="debug-bar-track"><i style="width:${max > 0 ? Math.max(2, (row.gap / max) * 100) : 2}%"></i></span>
+      <span class="mono dim">${fmtMs(row.gap)}</span>
+    </div>`).join('')}
+  </div>`;
+}
+
+function debugTraceHtml(trace) {
+  if (!trace || !trace.length) return emptyState({ title: '没有轨迹记录', desc: '该场景可能没有产生阶段事件。', icon: 'layers' });
+  return `<div class="debug-trace debug-trace-full">
+    ${trace.map((entry) => debugTraceRow(entry)).join('')}
+  </div>`;
+}
+
+function debugRawHtml(raw) {
+  if (!raw || (!raw.request && !raw.response)) {
+    return emptyState({ title: '没有原始报文', desc: '预演类场景不发起上游请求，因此没有报文可看。', icon: 'box' });
+  }
+  const block = (title, value) => `<div class="debug-raw-block">
+    <div class="debug-raw-title">${esc(title)}</div>
+    <pre class="debug-pre">${esc(JSON.stringify(value, null, 2))}</pre>
+  </div>`;
+  return `<div class="debug-raw-grid">
+    ${block('上游请求', raw.request || {})}
+    ${block('上游响应', raw.response || {})}
+    ${raw.events ? block('流式事件样本', raw.events) : ''}
+  </div>`;
+}
+
+/* 结果渲染器（按 resultKind） */
+
+function debugChatResult(payload) {
+  const out = payload.output || {};
+  const usage = out.usage || {};
+  const chips = [
+    pill(`finish: ${out.finishReason || '—'}`, 'muted'),
+    pill(`usage: ${usage.usageSource || '—'}`, 'info'),
+    pill(`输入 ${fmtInt(usage.inputTokens)} / 输出 ${fmtInt(usage.outputTokens)}`, 'muted'),
+    usage.cachedTokens ? pill(`缓存命中 ${fmtInt(usage.cachedTokens)}`, 'success') : '',
+  ].filter(Boolean);
+  const aggregated = out.aggregated ? debugAggregateHtml(out.aggregated, '重复采样汇总') : '';
+  const samples = out.samples && out.samples.length ? debugSamplesTable(out.samples) : '';
+  return `<div class="chips">${chips.join('')}</div>
+    <div class="debug-answer">${out.content ? esc(out.content) : '<span class="dim">（空回答）</span>'}</div>
+    ${aggregated}${samples}`;
+}
+
+function debugAggregateHtml(aggregate, title) {
+  if (!aggregate) return '';
+  const ttft = aggregate.ttft || {};
+  const latency = aggregate.latency || {};
+  return `<div class="debug-aggregate">
+    <div class="debug-bars-title">${esc(title)}</div>
+    <div class="debug-kpis">
+      ${debugKpi('请求 / 成功', `${fmtInt(aggregate.requests)} / ${fmtInt(aggregate.successes)}`, `成功率 ${aggregate.successRate == null ? '—' : fmtPct(aggregate.successRate, 1)}`)}
+      ${debugKpi('TTFT p50 / p95', ttft.p50 == null ? '仅流式统计' : `${fmtMs(ttft.p50)} / ${fmtMs(ttft.p95)}`, '首字时延分位')}
+      ${debugKpi('端到端 p50 / p95', `${fmtMs(latency.p50)} / ${fmtMs(latency.p95)}`, '总耗时分位')}
+      ${debugKpi('吞吐', aggregate.requestsPerSecond == null ? '—' : `${fmtNum(aggregate.requestsPerSecond, 2)} req/s`, aggregate.tokensPerSecond == null ? '' : `${fmtNum(aggregate.tokensPerSecond, 2)} tok/s`)}
+    </div>
+  </div>`;
+}
+
+function debugSamplesTable(samples) {
+  return `<div class="table-wrap debug-table">
+    <table class="table">
+      <thead><tr><th>#</th><th>状态</th><th>TTFT</th><th>端到端</th><th>输出 Token</th><th>速率</th><th>说明</th></tr></thead>
+      <tbody>
+        ${samples.map((sample) => `<tr>
+          <td class="mono">${esc(sample.index ?? sample.slot ?? '')}</td>
+          <td>${sample.ok === false ? pill('失败', 'danger') : pill('成功', 'success')}</td>
+          <td class="mono">${fmtMs(sample.perf && sample.perf.ttftMs)}</td>
+          <td class="mono">${fmtMs(sample.perf && sample.perf.latencyMs)}</td>
+          <td class="mono">${fmtInt(sample.perf && sample.perf.outputTokens)}</td>
+          <td class="mono">${sample.perf && sample.perf.tokensPerSecond != null ? `${fmtNum(sample.perf.tokensPerSecond, 1)} tok/s` : '—'}</td>
+          <td class="small dim ellipsis">${esc((sample.error && (sample.error.message || sample.error.code)) || clip(sample.content || '', 80) || '—')}</td>
+        </tr>`).join('')}
+      </tbody>
+    </table>
+  </div>`;
+}
+
+function debugRouteResult(payload) {
+  const out = payload.output || {};
+  const decision = out.decision || {};
+  const candidates = out.candidates || [];
+  const visibility = out.visibility || {};
+  const request = out.request || {};
+  const candidateRows = candidates.map((item) => `<tr>
+    <td class="mono">${esc(item.id)}${item.selected ? ` ${pill('命中', 'success')}` : ''}</td>
+    <td>${esc(item.protocol || '—')}</td>
+    <td class="mono">${fmtInt(item.weight)}</td>
+    <td>${item.health === 'healthy' ? pill('healthy', 'success') : item.health === 'down' ? pill('down', 'danger') : pill(item.health || 'unknown', 'warn')}</td>
+    <td>${item.enabled ? '<span class="dim">启用</span>' : '<span class="dim">停用</span>'}</td>
+    <td class="small dim ellipsis">${esc(item.baseUrl || '')}</td>
+  </tr>`).join('');
+  return `<div class="debug-kpis">
+    ${debugKpi('命中端点', esc(decision.endpointId || '—'), decision.endpointBaseUrl || '')}
+    ${debugKpi('协议', esc(decision.clientProtocol || '—') + ' → ' + esc(decision.upstreamProtocol || '—'), '客户端 → 上游')}
+    ${debugKpi('候选端点', fmtInt(visibility.modelCount == null ? candidates.length : candidates.length), decision.reason || '')}
+    ${debugKpi('会话 ID', `<span class="mono small">${esc(decision.sessionId || '—')}</span>`, '会话亲和 / 前缀缓存依据')}
+  </div>
+  <div class="inline-note">${iconSvg('info', 14)}<span>${esc(visibility.note || '')}</span></div>
+  <div class="debug-bars-title">候选端点</div>
+  <div class="table-wrap debug-table">
+    <table class="table">
+      <thead><tr><th>端点</th><th>协议</th><th>权重</th><th>健康</th><th>状态</th><th>地址</th></tr></thead>
+      <tbody>${candidateRows}</tbody>
+    </table>
+  </div>
+  <div class="debug-raw-block">
+    <div class="debug-raw-title">将发往上游的请求（${esc(request.method || 'POST')} ${esc(request.url || '')}）</div>
+    <pre class="debug-pre">${esc(JSON.stringify({ headers: request.headers || {}, body: request.body || {} }, null, 2))}</pre>
+  </div>`;
+}
+
+function debugBatchResult(payload) {
+  const out = payload.output || {};
+  const aggregate = out.aggregate || {};
+  const samples = (out.samples || []).map((sample) => ({
+    index: sample.slot,
+    ok: sample.ok,
+    perf: sample,
+    error: sample.error,
+  }));
+  return `${debugAggregateHtml(aggregate, '批聚合结果')}
+    <div class="debug-kpis">
+      ${debugKpi('批数 / 批大小', `${fmtInt(aggregate.batches)} / ${fmtInt(aggregate.batchSize)}`, `窗口 ${fmtInt(aggregate.windowMs)} ms`)}
+      ${debugKpi('有效批大小', fmtNum(aggregate.effectiveBatchSize, 2), '平均每批实际条数')}
+      ${debugKpi('墙钟耗时', fmtMs(aggregate.wallMs), '从首条到末条完成')}
+      ${debugKpi('逐条吞吐', aggregate.tokensPerSecond == null ? '—' : `${fmtNum(aggregate.tokensPerSecond, 2)} tok/s`, aggregate.note || '')}
+    </div>
+    ${samples.length ? debugSamplesTable(samples) : ''}
+    ${(out.failures || []).length ? `<div class="warn-list">${out.failures.map((failure) => `<div class="warn-item">${iconSvg('alert', 13)}<span>${esc(failure.message || failure.code)}</span></div>`).join('')}</div>` : ''}`;
+}
+
+function debugProbeResult(payload) {
+  const out = payload.output || {};
+  const probes = out.probes || [];
+  const aggregate = out.aggregate || {};
+  const rows = probes.map((probe) => `<tr>
+    <td class="mono">${esc(probe.endpointId || probe.serviceId || '—')}</td>
+    <td class="small dim ellipsis">${esc(probe.baseUrl || '')}${probe.path ? esc(probe.path) : ''}</td>
+    <td>${probe.ok ? pill('可达', 'success') : pill(probe.allowed === false ? '被白名单拒绝' : '不可达', 'danger')}</td>
+    <td class="mono">${probe.status ? esc(probe.status) : '—'}</td>
+    <td class="mono">${fmtMs(probe.latencyMs)}</td>
+    <td class="small dim ellipsis">${esc(probe.error || probe.preview || '')}</td>
+  </tr>`).join('');
+  return `<div class="debug-kpis">
+    ${debugKpi('探测目标', fmtInt(aggregate.endpoints == null ? aggregate.services : aggregate.endpoints), `可达 ${fmtInt(aggregate.reachable)}`)}
+    ${debugKpi('平均延迟', fmtMs(aggregate.avgLatencyMs), aggregate.maxLatencyMs == null ? '' : `最大 ${fmtMs(aggregate.maxLatencyMs)}`)}
+    ${debugKpi('最小对话', out.ping ? (out.ping.ok ? '成功' : '失败') : '未执行', out.ping ? `TTFB ${fmtMs(out.ping.ttfbMs)}` : 'endpoint-probe 的 chatPing 参数')}
+  </div>
+  <div class="table-wrap debug-table">
+    <table class="table">
+      <thead><tr><th>目标</th><th>地址</th><th>结果</th><th>状态码</th><th>延迟</th><th>说明</th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table>
+  </div>
+  ${out.ping && out.ping.content ? `<div class="debug-raw-block"><div class="debug-raw-title">最小对话回答</div><pre class="debug-pre">${esc(out.ping.content)}</pre></div>` : ''}`;
+}
+
+function debugConvertResult(payload) {
+  const out = payload.output || {};
+  const request = out.request || {};
+  const direction = out.direction || {};
+  return `<div class="chips">
+    ${pill(`${direction.from || '?'} → ${direction.to || '?'}`, 'info')}
+    ${out.response ? pill('已真实调用上游', 'success') : pill('仅转换', 'muted')}
+  </div>
+  <div class="debug-raw-grid">
+    <div class="debug-raw-block">
+      <div class="debug-raw-title">源请求（${esc(direction.from || '?')}）</div>
+      <pre class="debug-pre">${esc(JSON.stringify(request.source || {}, null, 2))}</pre>
+    </div>
+    <div class="debug-raw-block">
+      <div class="debug-raw-title">转换后（${esc(direction.to || '?')}）</div>
+      <pre class="debug-pre">${esc(JSON.stringify(request.converted || {}, null, 2))}</pre>
+    </div>
+  </div>
+  ${out.content ? `<div class="debug-raw-block"><div class="debug-raw-title">回答</div><div class="debug-answer">${esc(out.content)}</div></div>` : ''}
+  ${out.response ? `<div class="debug-raw-block"><div class="debug-raw-title">响应元信息</div><pre class="debug-pre">${esc(JSON.stringify(out.response, null, 2))}</pre></div>` : ''}`;
+}
+
+function debugGenericResult(payload) {
+  return `<pre class="debug-pre">${esc(JSON.stringify(payload.output == null ? payload : payload.output, null, 2))}</pre>`;
+}
+
+/* ------------------------------ 历史与授权 ------------------------------ */
+
+function debugHistoryCard() {
+  const d = dbgState();
+  const rows = d.history.map((item) => `<tr>
+    <td class="nowrap">${esc(item.scenarioTitle || item.scenarioId)}<span class="cell-sub mono">${esc(item.id)}</span></td>
+    <td>${item.status === 'success' ? pill('成功', 'success') : pill('失败', 'danger')}</td>
+    <td class="small nowrap">${esc(`${item.tenantId || '—'} / ${item.userId || '—'} / ${item.businessId || '—'}`)}</td>
+    <td class="mono nowrap">${esc(item.modelId || '—')}</td>
+    <td class="mono nowrap">${fmtMs(item.ttftMs)}</td>
+    <td class="mono nowrap">${fmtMs(item.latencyMs)}</td>
+    <td class="small dim nowrap">${fmtTime(item.createdAt)}</td>
+    <td class="right nowrap">
+      <button type="button" class="icon-btn" data-action="debug-run-open" data-run="${esc(item.id)}" title="查看详情" aria-label="查看详情">${iconSvg('search', 14)}</button>
+      <button type="button" class="icon-btn danger" data-action="debug-run-delete" data-run="${esc(item.id)}" title="删除记录" aria-label="删除记录">${iconSvg('trash', 14)}</button>
+    </td>
+  </tr>`).join('');
+  return `<div class="card">
+    <div class="card-head">
+      <div><div class="card-title">调测历史</div><div class="card-hint">显示 ${fmtInt(d.history.length)} / ${fmtInt(d.historyTotal)} 条 · 仅管理员与授权用户可见 · 不进业务流水</div></div>
+      <div class="card-actions">
+        <button type="button" class="btn btn-sm btn-ghost" data-action="debug-history-refresh">${iconSvg('refresh', 13)} 刷新</button>
+        <button type="button" class="btn btn-sm btn-ghost" data-action="debug-history-clear">${iconSvg('trash', 13)} 清空</button>
+      </div>
+    </div>
+    ${d.history.length
+      ? `<div class="table-wrap"><table class="table debug-history-table">
+          <thead><tr><th>场景</th><th>状态</th><th>身份</th><th>模型</th><th>TTFT</th><th>端到端</th><th>时间</th><th></th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table></div>`
+      : emptyState({ title: '还没有调测记录', desc: '每次执行都会留下一条记录，可用于复现与前后对比。', icon: 'flask' })}
+  </div>`;
+}
+
+function debugAuthCard(catalog) {
+  if (!catalog.capabilities.canGrantDebugKeys || catalog.actor.role === 'debug_user') return '';
+  const keys = catalog.options.keys || [];
+  const rows = keys.map((key) => `<tr>
+    <td class="mono small">${esc(key.id)}</td>
+    <td class="small">${esc(key.tenantName || key.tenantId)} / ${esc(key.userId)} / ${esc(key.businessId)}</td>
+    <td class="small dim">${esc(key.maskedKey)}${key.label ? ` · ${esc(key.label)}` : ''}</td>
+    <td>${key.status === 'active' ? pill('active', 'success') : pill(key.status, 'warn')}</td>
+    <td>${key.debugEnabled ? pill('已授权调测', 'success') : pill('未授权', 'muted')}</td>
+    <td class="right nowrap">
+      <button type="button" class="btn btn-sm ${key.debugEnabled ? 'btn-ghost' : 'btn-primary'}"
+        data-action="debug-grant" data-key="${esc(key.id)}" data-enabled="${key.debugEnabled ? '0' : '1'}"
+        ${key.status !== 'active' && !key.debugEnabled ? 'disabled' : ''}>
+        ${key.debugEnabled ? '取消授权' : '授权调测'}
+      </button>
+    </td>
+  </tr>`).join('');
+  return `<div class="card">
+    <div class="card-head">
+      <div><div class="card-title">授权用户</div><div class="card-hint">被授权的 API Key 可以调用调测接口，但只能模拟自己所属租户</div></div>
+      <div class="card-actions">${pill(`已授权 ${keys.filter((key) => key.debugEnabled).length}`, 'info')}</div>
+    </div>
+    ${keys.length
+      ? `<div class="table-wrap"><table class="table debug-history-table">
+          <thead><tr><th>Key</th><th>归属</th><th>标识</th><th>状态</th><th>调测权限</th><th></th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table></div>`
+      : emptyState({ title: '还没有 API Key', desc: '先在「租户与配发」中签发用户专用密钥。', icon: 'key' })}
+  </div>`;
+}
+
+async function openDebugRunDrawer(id) {
+  try {
+    const detail = await api(`/debug/runs/${encodeURIComponent(id)}`);
+    const perf = detail.perf || {};
+    const out = detail.output || {};
+    openDrawer({
+      title: '调测记录',
+      sub: `${detail.scenarioTitle || detail.scenarioId} · ${fmtTime(detail.createdAt)}`,
+      body: `<div class="detail-section">
+        <div class="detail-title">运行信息</div>
+        <div class="detail-grid">
+          <div class="detail-item"><span class="detail-label">记录 ID</span><span class="detail-value mono">${esc(detail.id)}</span></div>
+          <div class="detail-item"><span class="detail-label">状态</span><span class="detail-value">${detail.status === 'success' ? pill('成功', 'success') : pill('失败', 'danger')}</span></div>
+          <div class="detail-item"><span class="detail-label">身份</span><span class="detail-value mono">${esc(`${detail.tenantId || '—'} / ${detail.userId || '—'} / ${detail.businessId || '—'}`)}</span></div>
+          <div class="detail-item"><span class="detail-label">模型 / 端点</span><span class="detail-value mono">${esc(detail.modelId || '—')} / ${esc(detail.endpointId || '—')}</span></div>
+          <div class="detail-item"><span class="detail-label">TTFT</span><span class="detail-value mono">${fmtMs(perf.ttftMs)}</span></div>
+          <div class="detail-item"><span class="detail-label">端到端</span><span class="detail-value mono">${fmtMs(perf.latencyMs)}</span></div>
+          <div class="detail-item"><span class="detail-label">Token 输入 / 输出</span><span class="detail-value mono">${fmtInt(perf.inputTokens)} / ${fmtInt(perf.outputTokens)}</span></div>
+          <div class="detail-item"><span class="detail-label">执行者</span><span class="detail-value">${esc(detail.actor || '—')}（${esc(detail.actorRole || '—')}）</span></div>
+          ${detail.errorCode ? `<div class="detail-item wide"><span class="detail-label">错误</span><span class="detail-value">${esc(detail.errorCode)} · ${esc(detail.errorMessage || '')}</span></div>` : ''}
+        </div>
+      </div>
+      <div class="detail-section">
+        <div class="detail-title">入参</div>
+        <pre class="debug-pre">${esc(JSON.stringify(detail.params || {}, null, 2))}</pre>
+      </div>
+      <div class="detail-section">
+        <div class="detail-title">结果</div>
+        ${typeof out.content === 'string' && out.content
+          ? `<div class="debug-answer">${esc(out.content)}</div>`
+          : `<pre class="debug-pre">${esc(JSON.stringify(out, null, 2))}</pre>`}
+      </div>
+      <div class="detail-section">
+        <div class="detail-title">轨迹</div>
+        <div class="debug-trace">${(detail.trace || []).map((entry) => debugTraceRow(entry)).join('') || '<span class="dim small">无</span>'}</div>
+      </div>`,
+    });
+  } catch (err) {
+    if (err.status !== 401) toast(err.message, 'error');
+  }
+}
+
+/* ------------------------------ 执行与流式 ------------------------------ */
+
+/** 表单 → 参数对象：按场景声明逐字段取，绝不把无关字段塞给后端 */
+function readDebugParams(form, scenario) {
+  const fd = new FormData(form);
+  const params = {};
+  for (const field of scenario.params) {
+    if (field.type === 'boolean') {
+      params[field.name] = fd.get(field.name) !== null;
+      continue;
+    }
+    const raw = fd.get(field.name);
+    if (field.type === 'number') {
+      params[field.name] = raw === null || String(raw).trim() === '' ? null : Number(raw);
+      continue;
+    }
+    if (field.type === 'json') {
+      const text = raw === null ? '' : String(raw).trim();
+      if (!text) {
+        params[field.name] = undefined;
+        continue;
+      }
+      try {
+        params[field.name] = JSON.parse(text);
+      } catch (e) {
+        throw new ApiError(`参数「${field.label}」不是合法 JSON：${e.message}`, 400, 'invalid_param');
+      }
+      continue;
+    }
+    params[field.name] = raw === null ? '' : String(raw);
+  }
+  return params;
+}
+
+/** 把当前表单里的值收进 state.params（重绘前调用，避免用户输入被冲掉） */
+function captureDebugForm() {
+  const form = mainEl.querySelector('form[data-form="debug-run"]');
+  const scenario = debugScenario();
+  if (!form || !scenario) return;
+  try {
+    dbgState().params = readDebugParams(form, scenario);
+  } catch {
+    // JSON 暂时不合法时不覆盖，等用户改好再提交
+  }
+}
+
+async function submitDebugRun(form) {
+  const d = dbgState();
+  if (d.running) return;
+  const scenario = debugScenario();
+  if (!scenario) return;
+  try {
+    d.params = readDebugParams(form, scenario);
+  } catch (err) {
+    toast(err.message, 'error');
+    return;
+  }
+  const endpointParam = d.params.endpointId;
+  if (typeof endpointParam === 'string') d.endpointId = endpointParam;
+  await startDebugRun();
+}
+
+async function startDebugRun() {
+  const d = dbgState();
+  if (d.running) return;
+  d.running = true;
+  d.liveText = '';
+  d.liveStages = [];
+  d.liveTtft = null;
+  d.result = null;
+  d.error = null;
+  d.done = null;
+  d.tab = 'result';
+  await renderDebug();
+  // 用户可能在等待期间切走：请求继续跑，结果进历史，回来后仍可查看
+  debugAbort = new AbortController();
+  const stream = d.params.stream === true;
+  try {
+    const response = await fetch(`${API_BASE}/debug/run/stream`, {
+      method: 'POST',
+      headers: { 'x-admin-token': state.token || '', 'content-type': 'application/json' },
+      body: JSON.stringify({
+        scenarioId: d.scenarioId,
+        params: d.params,
+        identity: d.identity,
+        modelId: d.modelId,
+        endpointId: d.endpointId || undefined,
+        stream,
+      }),
+      signal: debugAbort.signal,
+      cache: 'no-store',
+    });
+    if (response.status === 401) {
+      handleUnauthorized();
+      return;
+    }
+    if (!response.ok) {
+      let payload = null;
+      try {
+        payload = await response.json();
+      } catch {
+        /* 非 JSON 错误体 */
+      }
+      throw new ApiError(
+        (payload && payload.error && payload.error.message) || `调测请求失败（HTTP ${response.status}）`,
+        response.status,
+        (payload && payload.error && payload.error.code) || '',
+      );
+    }
+    await consumeDebugStream(response.body);
+  } catch (err) {
+    if (err.name === 'AbortError') {
+      d.error = { code: 'cancelled', message: '已停止本次调测（上游连接已中断）' };
+    } else if (err.status !== 401) {
+      d.error = { code: err.code || '', message: err.message || '调测失败' };
+      toast(d.error.message, 'error');
+    }
+  } finally {
+    d.running = false;
+    debugAbort = null;
+    await refreshDebugHistory().catch(() => {});
+    if (state.route === 'debug') await renderDebug();
+  }
+}
+
+async function consumeDebugStream(body) {
+  if (!body) return;
+  const reader = body.getReader();
+  const decoder = new TextDecoder('utf-8');
+  let buffer = '';
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let index = buffer.indexOf('\n\n');
+      while (index >= 0) {
+        const block = buffer.slice(0, index);
+        buffer = buffer.slice(index + 2);
+        handleDebugEvent(parseDebugSseBlock(block));
+        index = buffer.indexOf('\n\n');
+      }
+    }
+    if (buffer.trim()) handleDebugEvent(parseDebugSseBlock(buffer));
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+function parseDebugSseBlock(block) {
+  let event = null;
+  const dataLines = [];
+  for (const line of block.split(/\r?\n/)) {
+    if (!line || line.startsWith(':')) continue;
+    const index = line.indexOf(':');
+    const field = index < 0 ? line : line.slice(0, index);
+    let value = index < 0 ? '' : line.slice(index + 1);
+    if (value.startsWith(' ')) value = value.slice(1);
+    if (field === 'event') event = value;
+    else if (field === 'data') dataLines.push(value);
+  }
+  if (!event && dataLines.length === 0) return null;
+  const text = dataLines.join('\n');
+  let data = text;
+  try {
+    data = text ? JSON.parse(text) : null;
+  } catch {
+    /* 保留文本 */
+  }
+  return { event, data };
+}
+
+function handleDebugEvent(parsed) {
+  if (!parsed) return;
+  const d = dbgState();
+  const { event, data } = parsed;
+  switch (event) {
+    case 'start': {
+      const status = document.getElementById('dbg-live-status');
+      if (status) status.textContent = '已连接，正在执行…';
+      break;
+    }
+    case 'stage': {
+      if (!data) break;
+      d.liveStages.push(data);
+      const box = document.getElementById('dbg-trace-live');
+      if (box) box.insertAdjacentHTML('beforeend', debugTraceRow(data));
+      const status = document.getElementById('dbg-live-status');
+      if (status && data.name === 'upstream.request') status.textContent = '等待上游首字…';
+      if (status && data.name === 'upstream.response') status.textContent = '上游已完成，正在收尾…';
+      break;
+    }
+    case 'note': {
+      if (!data) break;
+      d.liveStages.push({ at: data.at, name: 'note', detail: { message: data.message } });
+      const box = document.getElementById('dbg-trace-live');
+      if (box) box.insertAdjacentHTML('beforeend', debugTraceRow({ at: data.at, name: 'note', detail: { message: data.message } }));
+      break;
+    }
+    case 'first-token': {
+      d.liveTtft = data && data.ttftMs;
+      const el = document.getElementById('dbg-live-ttft');
+      if (el) el.textContent = `首字 ${fmtMs(d.liveTtft)}`;
+      break;
+    }
+    case 'delta': {
+      if (!data || typeof data.text !== 'string') break;
+      d.liveText += data.text;
+      const el = document.getElementById('dbg-live-content');
+      if (el) {
+        el.textContent = d.liveText;
+        el.scrollTop = el.scrollHeight;
+      }
+      const chars = document.getElementById('dbg-live-chars');
+      if (chars) chars.textContent = `${fmtInt(d.liveText.length)} 字符`;
+      const status = document.getElementById('dbg-live-status');
+      if (status) status.textContent = '正在生成…';
+      break;
+    }
+    case 'result': {
+      d.result = data;
+      if (data && data.result && typeof data.result.output === 'object' && data.result.output && typeof data.result.output.content === 'string' && !d.liveText) {
+        d.liveText = data.result.output.content;
+      }
+      break;
+    }
+    case 'error': {
+      d.error = data || { code: '', message: '调测失败' };
+      const status = document.getElementById('dbg-live-status');
+      if (status) status.textContent = `失败：${d.error.message}`;
+      break;
+    }
+    case 'done': {
+      d.done = data;
+      break;
+    }
+    default:
+      break;
+  }
+}
+
 /* ------------------------------ 事件处理 ------------------------------ */
+
+/** 调测沙箱的交互动作（与主 action switch 分开，避免主 switch 继续膨胀） */
+async function handleDebugAction(action, el, data) {
+  const d = dbgState();
+  // 任何会触发重绘的动作都先把手填的参数收进 state，
+  // 否则"改模型/切标签页"会把用户刚输入的 Prompt 冲掉
+  if (action !== 'debug-cancel') captureDebugForm();
+  switch (action) {
+    case 'debug-refresh':
+      await renderDebug({ force: true });
+      break;
+    case 'debug-scenario': {
+      const id = data.scenario;
+      const scenario = debugScenario(id);
+      if (!scenario || d.running) break;
+      d.scenarioId = scenario.id;
+      d.params = debugScenarioDefaults(scenario);
+      d.endpointId = '';
+      await renderDebug();
+      break;
+    }
+    case 'debug-identity': {
+      const field = data.field;
+      if (!field) break;
+      d.identity[field] = el.value;
+      if (field === 'tenantId') {
+        // 换租户后用户/业务必须重新落到该租户的可用实体上
+        const users = debugUsersOfTenant(d.identity.tenantId);
+        const businesses = debugBusinessesOfTenant(d.identity.tenantId);
+        d.identity.userId = (users[0] && users[0].id) || '';
+        d.identity.businessId = (businesses[0] && businesses[0].id) || '';
+      }
+      await renderDebug();
+      break;
+    }
+    case 'debug-model':
+      d.modelId = el.value;
+      d.endpointId = '';
+      await renderDebug();
+      break;
+    case 'debug-endpoint':
+      d.endpointId = el.value || '';
+      d.params.endpointId = d.endpointId;
+      await renderDebug();
+      break;
+    case 'debug-cancel':
+      if (debugAbort) debugAbort.abort();
+      break;
+    case 'debug-tab':
+      d.tab = data.tab || 'result';
+      await renderDebug();
+      break;
+    case 'debug-history-refresh':
+      await refreshDebugHistory();
+      await renderDebug();
+      break;
+    case 'debug-history-clear': {
+      const ok = await confirmDialog({
+        title: '清空调测历史',
+        message: '会删除所有调测运行记录（不影响业务流水与聚合）。确认清空？',
+        confirmText: '清空',
+        danger: true,
+      });
+      if (!ok) return;
+      try {
+        const removed = await api('/debug/runs', { method: 'DELETE' });
+        toast(`已删除 ${removed.removed || 0} 条调测记录`, 'ok');
+        await refreshDebugHistory();
+        await renderDebug();
+      } catch (err) {
+        if (err.status !== 401) toast(err.message, 'error');
+      }
+      break;
+    }
+    case 'debug-run-open':
+      await openDebugRunDrawer(data.run);
+      break;
+    case 'debug-run-delete': {
+      const ok = await confirmDialog({
+        title: '删除调测记录',
+        message: '只删除这条历史记录，不影响已经发生的请求。确认删除？',
+        confirmText: '删除',
+        danger: true,
+      });
+      if (!ok) return;
+      try {
+        await api(`/debug/runs/${encodeURIComponent(data.run)}`, { method: 'DELETE' });
+        await refreshDebugHistory();
+        await renderDebug();
+        toast('已删除', 'ok');
+      } catch (err) {
+        if (err.status !== 401) toast(err.message, 'error');
+      }
+      break;
+    }
+    case 'debug-grant': {
+      const enabled = data.enabled === '1';
+      try {
+        await api('/debug/authorizations', { method: 'POST', body: { keyId: data.key, enabled } });
+        toast(enabled ? '已授权该 Key 使用调测沙盒' : '已取消该 Key 的调测权限', 'ok');
+        await renderDebug({ force: true });
+      } catch (err) {
+        if (err.status !== 401) toast(err.message, 'error');
+      }
+      break;
+    }
+    default:
+      break;
+  }
+}
+
 async function handleMainAction(action, el) {
   const data = el.dataset || {};
   if (String(action).startsWith('emergency-')) {
     await runEmergencyAction(action, el);
     return;
   }
+  if (String(action).startsWith('debug-')) {
+    await handleDebugAction(action, el, data);
+    return;
+  }
   switch (action) {
     case 'retry':
       await PAGES[state.route].render({ force: true });
+      break;
+    case 'key-import':
+      openKeyImport();
       break;
     case 'export-usage':
       await downloadExport({ kind: 'usage', group_by: state.usageGroup, format: 'csv', window: state.window }, el);
@@ -5737,6 +6949,10 @@ async function handleFormSubmit(event) {
       await submitLogin(form);
       return;
     }
+    if (type === 'debug-run') {
+      await submitDebugRun(form);
+      return;
+    }
     if (type === 'usage-filters') {
       syncUsageFilters(form);
       await renderUsage();
@@ -5755,6 +6971,10 @@ async function handleFormSubmit(event) {
     if (type === 'key-filters') {
       syncKeyFilters(form);
       await renderKeys();
+      return;
+    }
+    if (type === 'key-import') {
+      await submitKeyImport(form);
       return;
     }
     if (type === 'key-issue') {

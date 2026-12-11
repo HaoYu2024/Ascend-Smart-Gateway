@@ -1,6 +1,6 @@
 # 设计：集群心跳与成员协议（Cluster Heartbeat v1）
 
-> 状态：**草案**（v0.16 实现前评审）
+> 状态：**草案**（v0.26 实现前评审）
 > 目标：让 3–16 个网关实例互相知道"谁活着、谁在排空、谁是旧版本"，并在 5 s 内安全摘除故障节点。
 > 非目标：不做数据复制、不做共识、不做请求路由决策（路由由 LB 与会话哈希决定）。
 
@@ -49,7 +49,7 @@
 | `nodeId` | 首次启动生成 UUID，持久化到 `data/cluster-node.json` | 重建容器若挂载同一 data 目录则不变；否则视为新节点 |
 | `incarnation` | 每次进程启动 +1（持久化） | 用于"复活反驳"：收到比自己大的 incarnation 说明对方更新，接受其视图 |
 | `startedAt` | 启动时间（ISO） | 展示用 |
-| `version` | 应用版本（`0.16.0`） | 灰度期间识别新旧版本 |
+| `version` | 应用版本（`0.26.0`） | 灰度期间识别新旧版本 |
 | `configVersion` | 配置快照版本号 | 传播配置变更（DIST-07） |
 
 **为什么需要 incarnation**：SWIM 中一个被误判为 DEAD 的节点可以通过更大的 incarnation 立即"反驳"并恢复 ALIVE，
@@ -71,7 +71,7 @@ x-sg-cluster-token: <token>
   "from": {
     "nodeId": "b1e4...",
     "incarnation": 7,
-    "version": "0.16.0",
+    "version": "0.26.0",
     "startedAt": "2026-12-11T02:00:00.000Z",
     "listenUrl": "http://10.0.0.12:8090"
   },
@@ -103,7 +103,7 @@ x-sg-cluster-token: <token>
 ```json
 {
   "protocol": 1,
-  "from": { "nodeId": "a1...", "incarnation": 3, "version": "0.16.0" },
+  "from": { "nodeId": "a1...", "incarnation": 3, "version": "0.26.0" },
   "state": "ALIVE",
   "viewVersion": 14,
   "members": [ ... ],               // 对方视图（用于合并）

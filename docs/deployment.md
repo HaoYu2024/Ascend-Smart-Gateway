@@ -154,6 +154,29 @@ observability:
 
 未启用时，看板明确显示「未接入」。
 
+### 4.5.1 debug（调测沙盒，V0.14）
+
+```yaml
+debug:
+  enabled: true                # false 时 /admin/api/debug/* 全部 503
+  allow_tenant_admin: true     # 租户管理者令牌能否进沙盒（仍限本租户）
+  allow_authorized_keys: true  # 被授权的 API Key 能否进沙盒
+  timeout_ms: 120000           # 单次调测总预算（含首字等待）
+  max_batch_size: 8            # Batch 预演一次最多几条
+  max_concurrency: 4           # 每批并发
+  history_limit: 500           # 历史列表上限
+  retention_days: 30           # debug_runs 保留天数
+  store_content: true          # 历史是否保存 Prompt / 回答正文
+  affect_endpoint_health: true # 调测结果是否计入端点健康度
+  record_metering: false       # 是否把调测流量写进业务流水（默认关闭，避免污染统计）
+```
+
+要点：
+* 调测**不写** `request_logs` 与聚合表；历史在 `debug_runs`，按保留期清理；
+* 跨租户模拟只有平台管理员令牌可以；被授权 Key 只能模拟本租户；
+* 只在管理端开放，不新增对外端口；如需完全关闭，把 `enabled` 置 false 即可（无需删表）。
+
+
 ### 4.6 环境变量
 
 | 变量 | 说明 |

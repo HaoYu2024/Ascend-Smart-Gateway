@@ -39,7 +39,7 @@ export const CSV_COLUMNS = [
 const EMAIL_RE = /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$/;
 
 /** RFC 4180 子集解析：返回字符串二维数组 */
-export function parseCsv(text) {
+export function parseCsv(text, { strict = false } = {}) {
   const source = String(text ?? '').replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
   const rows = [];
   let row = [];
@@ -56,6 +56,7 @@ export function parseCsv(text) {
           continue;
         }
         quoted = false;
+        if (strict && i + 1 < source.length && ![',', '\n'].includes(source[i + 1])) throw new Error('CSV 闭引号后有多余字符');
         i += 1;
         continue;
       }
@@ -64,6 +65,7 @@ export function parseCsv(text) {
       continue;
     }
     if (ch === '"') {
+      if (strict && field.length) throw new Error('CSV 引号必须位于字段开头');
       quoted = true;
       i += 1;
       continue;

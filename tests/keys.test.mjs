@@ -337,3 +337,30 @@ test('无效/缺失管理令牌仍然被拒绝', async () => {
   const missing = await fetch(`http://127.0.0.1:${port}/admin/api/keys`);
   assert.equal(missing.status, 401);
 });
+
+test('CSV 配发复用权限校验，失败整批回滚，标签通过绑定参数原样保存', async () => {
+  const header = 'tenant_id,user_id,business_id,scope,label';
+  const first = 't001,u001,b001,project,"O\'Brien, 运维"';
+  const post = (rows, token) => adminApi('/admin/api/keys/import', {
+    method: 'POST', token, body: { csv: [header, ...rows].join('\r\n') },
+  });
+  const beforeCount = store.listApiKeys().length;
+  const beforeAudit = store.listAudit().length;
+  for (const [row, status] of [
+    ['t002,u002,b002,project,跨租户', 403], ['t001,u001,b001,tenant,越权', 403],
+    ['t001,u001,unknown,project,业务缺失', 404], ['t001,u001,b001,project,"错误', 400],
+  ]) {
+    assert.equal((await post([first, row], TENANT_TOKEN)).status, status);
+    assert.equal(store.listApiKeys().length, beforeCount);
+    assert.equal(store.listAudit().length, beforeAudit);
+  }
+  const issue = await post([first], TENANT_TOKEN);
+  assert.equal(issue.status, 201);
+  const { keys } = await issue.json();
+  assert.equal(store.getApiKey(keys[0].id).label, "O'Brien, 运维");
+  assert.ok(store.authenticateKey(keys[0].apiKey).ok);
+  store.setKeyPolicy('tenant', 't001', true);
+  const shared = await post(['t001,u001,b001,tenant,共享'], ADMIN_TOKEN);
+  assert.equal(shared.status, 201);
+  assert.equal((await shared.json()).keys[0].scope, 'tenant');
+});
