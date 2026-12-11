@@ -1,4 +1,4 @@
-/**
+﻿/**
  * 管理端 REST API（看板与运维脚本共用）。
  * 所有写操作都会写入 audit_logs，便于后续合规审计。
  */
@@ -24,7 +24,7 @@ import { log } from '../log.mjs';
 import { flattenExperienceDetail } from '../data/queries.mjs';
 import { handleEmergencyRoutes } from './emergency.mjs';
 
-const APP_VERSION = '0.13.3';
+const APP_VERSION = '0.13.4';
 const startedAt = Date.now();
 
 /** 租户管理者（tenant 作用域令牌）的路由白名单：只允许本租户的密钥治理与只读身份查询 */

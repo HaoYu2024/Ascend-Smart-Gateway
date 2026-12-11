@@ -226,7 +226,7 @@ export function contactToCsvRow(contact = {}) {
 export function contactsToCsv(contacts = []) {
   const rows = contacts.map((contact) => contactToCsvRow(contact));
   const header = ['name', 'email', 'role', 'tenant_id', 'user_id', 'business_id', 'enabled', 'note'];
-  return `\uFEFF${toCsv(rows.length ? rows : [Object.fromEntries(header.map((key) => [key, '']))], header)}`;
+  return `\uFEFF${toCsv(rows, header)}`;
 }
 
 /** 下载用模板：表头 + 一行管理员示例 + 一行关键用户示例 */

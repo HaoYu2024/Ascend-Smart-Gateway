@@ -1,4 +1,4 @@
-#!/usr/bin/env node
+﻿#!/usr/bin/env node
 /**
  * 应急通道外部看门狗（Break-glass watchdog）。
  *
@@ -32,7 +32,7 @@ import { EmergencyService } from '../src/emergency/service.mjs';
 import { isoNow } from '../src/util.mjs';
 
 const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const APP_VERSION = '0.13.3';
+const APP_VERSION = '0.13.4';
 
 function parseArgs(argv) {
   const args = {

@@ -26,15 +26,14 @@ node -e "const {DatabaseSync}=require('node:sqlite'); console.log('sqlite ok', s
 
 网关没有任何 npm 依赖，交付物是**源码目录 + Node 运行时**。
 
-本机已准备好便携运行时：`E:\smart-gate\dist\node-runtime\node.exe`（v22.14.0，`node:sqlite` 可用）。
-开发验证时直接使用它即可；打包时设置 `SMART_GATE_NODE_RUNTIME` 可把整个运行时嵌入交付包。
+仓库不包含 Node.js 运行时。联网构建机可以安装 Node.js 22.5+ 后打包；离线交付包制作方法见 [Node.js 便携运行时与离线包制作](node-runtime.md)。该方法会将目标平台运行时嵌入交付包，目标机无需安装 Node 或联网下载 npm 依赖。
 
 ```bash
 # 1) 解压交付包
 unzip ascend-smart-gateway-blank-0.11.0.zip -d /opt
 cd /opt/ascend-smart-gateway-blank-0.11.0
 
-# 2) 若使用随包运行时则无需安装 Node；否则准备 Node.js 24.x 并加入 PATH
+# 2) 使用已嵌入运行时的离线包，或准备 Node.js 24.x 并加入 PATH
 #    可在联网构建机解压官方 Linux 发行包后，通过 SMART_GATE_NODE_RUNTIME 打包进 runtime/
 export PATH=/opt/node-v24.21.0-linux-x64/bin:$PATH
 

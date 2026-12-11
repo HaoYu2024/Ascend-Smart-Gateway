@@ -571,10 +571,16 @@ export class EmergencyService {
     const includeKeyFlag = includeKey === undefined ? eff.policy.includeKey : Boolean(includeKey);
     const now = this.now();
 
-    // 冷却期：同一个故障在 30 分钟内只提醒一次，避免把收件箱打爆
+    // 冷却期：同一个故障在 30 分钟内只提醒一次，避免把收件箱打爆。
+    // 只把"确实有过送达尝试/其他节点已接手"的事件算作已提醒：
+    // network_unavailable / failed 不参与冷却，否则网络一恢复反而会被自己压住。
     if (!force && dedupeKey && eff.policy.cooldownMinutes > 0) {
       const sinceIso = isoFromMs(now - eff.policy.cooldownMinutes * 60_000);
-      const recent = this.store.findRecentEmergencyEvent({ dedupeKey, sinceIso });
+      const recent = this.store.findRecentEmergencyEvent({
+        dedupeKey,
+        sinceIso,
+        statuses: ['sending', 'sent', 'partial', 'delegated', 'suppressed', 'acked'],
+      });
       if (recent) {
         const event = this.store.createEmergencyEvent({
           kind,
@@ -930,9 +936,18 @@ export class EmergencyService {
 
     const write = (key, value) => {
       this.store.setSetting(key, value === undefined || value === null ? '' : String(value));
-      applied[key] = key.includes('api_key') || key.includes('key') || key.includes('pass')
-        ? maskSecret(value)
-        : value;
+      // 密钥类字段在前面单独处理（已脱敏），这里不再做二次掩码：
+      // 否则 policy.include_key 这种"名字里带 key"的开关也会被掩掉。
+      applied[key] = value;
+    };
+
+    const numericRanges = {
+      'mail.timeout_ms': [500, 120_000],
+      'mail.retries': [0, 4],
+      'smtp.port': [1, 65_535],
+      'policy.cooldown_minutes': [0, 10_080],
+      'policy.unhealthy_failures': [1, 50],
+      'policy.min_samples': [1, 1_000_000],
     };
 
     for (const [key, rawValue] of Object.entries(next)) {
@@ -948,12 +963,12 @@ export class EmergencyService {
         applied[`${key}Set`] = Boolean(value);
         continue;
       }
-      if (['mail.timeout_ms', 'mail.retries', 'smtp.port', 'policy.cooldown_minutes', 'policy.unhealthy_failures', 'policy.min_samples'].includes(key)) {
-        const n = asInt(rawValue, 0, 0, 1_000_000);
-        write(`emergency.${key}`, String(n));
+      if (numericRanges[key]) {
+        const [min, max] = numericRanges[key];
+        write(`emergency.${key}`, String(asInt(rawValue, min, min, max)));
         continue;
       }
-      if (['policy.error_rate_threshold'].includes(key)) {
+      if (key === 'policy.error_rate_threshold') {
         const n = Math.min(1, Math.max(0, Number(rawValue) || 0));
         write(`emergency.${key}`, String(n));
         continue;

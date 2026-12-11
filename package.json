@@ -1,8 +1,8 @@
 {
   "name": "ascend-smart-gateway",
-  "version": "0.13.3",
+  "version": "0.13.4",
   "private": true,
-  "description": "昇腾智能网关 V0.13.2 — 算力可见：统一入口、三级业务身份、请求级计量、体验下钻与多数据源看板（SQLite / 零依赖）",
+  "description": "昇腾智能网关 V0.13.4 — 算力可见：统一入口、三级业务身份、请求级计量、体验下钻、多数据源看板与应急密钥（SQLite / 零依赖）",
   "type": "module",
   "engines": {
     "node": ">=22.5.0"

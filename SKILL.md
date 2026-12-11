@@ -50,11 +50,13 @@ description: 在 E:\smart-gate 开发、运维、压测昇腾智能网关（Asce
 | `src/protocol/` | SSE 读写、Token 估算、OpenAI⇄Anthropic 转换、流观察器 |
 | `src/api/client.mjs` | 客户端 API：`/v1/*`、`/proxy/*` |
 | `src/api/admin.mjs` | 管理 API：`/admin/api/*` |
+| `src/api/emergency.mjs` | 应急密钥管理 API（仅平台管理员） |
+| `src/emergency/` | 应急密钥：加密、联网探测、SMTP/HTTP 发信、CSV 联系人、自检与选主 |
 | `src/api/test.mjs` | 测试端口 `/__test/*`（默认关闭） |
 | `src/mock-upstream.mjs` | 模拟上游（不调用真实模型，可故障注入） |
 | `src/web/` | 零依赖管理看板（index.html / app.js / styles.css） |
 | `src/seed/local.mjs` | local 演示数据与密钥生成 |
-| `scripts/` | seed / keys / smoke / load-sim / load-test / security-test / bench / mock / package-dist |
+| `scripts/` | seed / keys / smoke / load-sim / load-test / security-test / bench / mock / package-dist / emergency-watch |
 | `tests/` | `node:test` 用例（`*.test.mjs`） |
 | `config/gateway.{local,blank,perf}.yaml` | 三个交付/测试 profile |
 | `data/<profile>/` | SQLite、管理员令牌、演示密钥（**不要提交、不要手工改**） |
@@ -434,6 +436,34 @@ observability:
 | `SMART_GATE_LOG_FORMAT` | `json`（默认）/`pretty` |
 | `OPENCODE_ZEN_API_KEY` | local 演示上游密钥（**不要提交**） |
 | `SMART_GATE_NODE_RUNTIME` | 打包时嵌入 Node 运行时的目录 |
+| `SMART_GATE_EMERGENCY_ENABLED` | 打开应急密钥通道 |
+| `SMART_GATE_EMERGENCY_SECRET` | 应急主密钥（落库密钥的 AES-GCM 主密钥） |
+| `SMART_GATE_MAIL_API_URL` / `SMART_GATE_MAIL_API_KEY` / `SMART_GATE_MAIL_FROM` | HTTP 邮件 API |
+| `SMART_GATE_MAIL_PROVIDER` | `custom` / `resend` / `sendgrid` |
+| `SMART_GATE_SMTP_HOST/PORT/USER/PASS/FROM` | SMTP 兜底通道 |
+| `SMART_GATE_BAREMETAL_API_KEY` | 应急时外发的裸金属平台 Key |
+| `SMART_GATE_EMERGENCY_ADMIN_EMAILS` | 平台管理员邮箱（逗号分隔） |
+| `SMART_GATE_NODE_ID` / `SMART_GATE_CLUSTER_ID` | 集群节点与集群标识（选主用） |
+
+### 5.8 应急密钥（`emergency`）
+
+```yaml
+emergency:
+  enabled: true
+  mail: { url: https://api.resend.com/emails, provider: resend, from: gw@example.com }
+  smtp: { host: smtp.example.com, port: 465, secure: true }
+  baremetal: { label: 裸金属平台 API Key }   # 值放 .env：SMART_GATE_BAREMETAL_API_KEY
+  policy:
+    cooldown_minutes: 30
+    require_network: true       # 保存前必须验证联网；集群有联网节点也可
+    include_key: true
+    probe_url: http://127.0.0.1:8000/health
+  cluster: { id: prod, node_id: node-a }
+```
+
+密钥类字段（`mail.api_key` / `smtp.pass` / `baremetal.key`）落库前用主密钥加密；
+外部看门狗 `scripts/emergency-watch.mjs` 不依赖网关进程，负责"网关挂了也能发信"。
+完整说明见 `README.md` §11 与 `docs/emergency.md`。
 
 ---
 
@@ -448,7 +478,7 @@ observability:
 5. **错误统一 `GatewayError(code, message, status)`**，由 `sendError` 输出协议对应格式。
 6. **数据库迁移只追加**：在 `src/db.mjs` 的 `MIGRATIONS` 数组末尾加一项，不改历史项。
 7. **不提交** `.env`、`data/`、`dist/`、`_probe/`、`node_modules/`。
-8. 改动后必须通过：`npm.cmd test`（174 项）与 `node scripts/smoke.mjs --profile local`（17 项）。
+8. 改动后必须通过：`npm.cmd test`（220 项）与 `node scripts/smoke.mjs --profile local`（17 项）。
 
 ### 6.2 常见改动配方
 
@@ -498,6 +528,7 @@ observability:
 | 上游调用/取消 | `src/upstream.mjs`、`src/api/client.mjs` |
 | 计量字段 | `src/metering.mjs`、`src/db.mjs`、`src/repo.mjs` |
 | 看板数据接口 | `src/api/admin.mjs` |
+| 应急密钥 | `src/emergency/`、`src/api/emergency.mjs`、`scripts/emergency-watch.mjs` |
 | 演示数据 | `src/seed/local.mjs` |
 | 打包 | `scripts/package-dist.mjs` |
 
@@ -509,7 +540,7 @@ observability:
 cd E:\smart-gate
 $NODE = 'E:\smart-gate\dist\node-runtime\node.exe'
 
-# 1) 单元 + 集成（188 项，约 3 秒）
+# 1) 单元 + 集成（220 项，约 3 秒）
 & $NODE --test "tests/*.test.mjs"
 
 # 2) 端到端冒烟（需 local 实例 + 真实上游，17 项）
@@ -526,6 +557,10 @@ $NODE = 'E:\smart-gate\dist\node-runtime\node.exe'
 
 # 5) 网关附加开销
 & $NODE scripts/bench.mjs --profile local --samples 40
+
+# 6) 应急通道（自带桩：不需要真实邮件服务）
+& $NODE --test tests/emergency.test.mjs
+& $NODE scripts/emergency-watch.mjs --profile local --once --dry-run
 ```
 
 验收门槛（与 `docs/performance.md` 一致）：成功率 ≥99.5%、网关附加 P95 ≤10ms、1000 并发长流无错误、无未处理异常。

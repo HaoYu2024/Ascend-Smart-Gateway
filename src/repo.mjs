@@ -2768,13 +2768,18 @@ export class Store {
     ).map(mapEmergencyEvent);
   }
 
-  findRecentEmergencyEvent({ dedupeKey, sinceIso } = {}) {
+  findRecentEmergencyEvent({ dedupeKey, sinceIso, statuses } = {}) {
     if (!dedupeKey) return null;
+    const list = Array.isArray(statuses) ? statuses.filter(Boolean) : [];
+    const extra = list.length ? `and status in (${list.map(() => '?').join(',')})` : '';
     return mapEmergencyEvent(
       this.get(
-        'select * from emergency_events where dedupe_key = ? and started_at >= ? order by started_at desc limit 1',
+        `select * from emergency_events
+          where dedupe_key = ? and started_at >= ? ${extra}
+          order by started_at desc limit 1`,
         String(dedupeKey),
         String(sinceIso),
+        ...list,
       ),
     );
   }

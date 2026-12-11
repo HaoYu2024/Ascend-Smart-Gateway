@@ -1,4 +1,4 @@
-#!/usr/bin/env node
+﻿#!/usr/bin/env node
 /**
  * 昇腾智能网关 V0.1 — 启动入口。
  *
@@ -27,7 +27,7 @@ import { createDataSourceRegistry } from './data/source.mjs';
 import { EmergencyService } from './emergency/service.mjs';
 import { randomToken, isoNow } from './util.mjs';
 
-const APP_VERSION = '0.13.3';
+const APP_VERSION = '0.13.4';
 const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 function parseArgs(argv) {

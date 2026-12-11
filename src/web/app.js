@@ -692,7 +692,7 @@ const PAGES = {
   keys: { title: 'API Key', sub: '生命周期 · 用量 · 归属', group: '资源', icon: 'key', window: true, render: renderKeys },
   sla: { title: 'SLA', sub: '服务目标与达标评估', group: '资源', icon: 'sla', window: true, render: renderSla },
   status: { title: '系统状态', sub: '运行时 · 端点健康 · 四层监控', group: '系统', icon: 'status', window: false, render: renderStatus },
-  settings: { title: '设置', sub: '生效配置 · 时钟偏差可调', group: '系统', icon: 'settings', window: false, render: renderSettings },
+  settings: { title: '设置', sub: '生效配置 · 时钟偏差 · 应急密钥', group: '系统', icon: 'settings', window: false, render: renderSettings },
 };
 
 function currentRawRoute() {
@@ -4569,6 +4569,8 @@ function emergencyEventsTable(em) {
 }
 
 function emergencyHtml(em) {
+  // 租户管理者看不到平台级应急通道：静默隐藏，而不是渲染一张 403 错误卡
+  if (em && em.forbidden) return '';
   if (!em) {
     return `<section class="card em-card"><div class="card-head"><div><h2 class="card-title">应急密钥（Break-glass）</h2><p class="card-hint">网关不可用时，自动把裸金属平台 API Key 发给管理员与关键用户</p></div></div>
       <p class="note">应急通道未初始化。请确认使用 node src/main.mjs 启动（脚本/测试环境可能没有挂载该服务）。</p></section>`;
@@ -5017,7 +5019,7 @@ function settingsHtml(d) {
   return [
     pageHead({
       title: '设置',
-      sub: '<span>以下为进程启动时解析出的生效配置，只读展示；时钟偏差可在「时钟与有效期」卡片内修改，其余修改请编辑配置文件并重启网关</span>',
+      sub: '<span>以下为进程启动时解析出的生效配置，只读展示；时钟偏差可在「时钟与有效期」卡片内修改，应急通道可在「应急密钥」卡片内配置，其余修改请编辑配置文件并重启网关</span>',
       actions: `<a class="btn btn-sm" href="/metrics" target="_blank" rel="noopener">${iconSvg('link', 13)} /metrics</a>
         <a class="btn btn-sm" href="/healthz" target="_blank" rel="noopener">${iconSvg('status', 13)} /healthz</a>`,
     }),
@@ -5134,9 +5136,9 @@ async function renderSettings() {
       try {
         emergency = await api('/emergency');
       } catch (err) {
-        // 应急通道故障不应该让整个设置页打不开
+        // 应急通道故障不应该让整个设置页打不开；租户管理者则直接隐藏该卡片
         if (err.status === 401) throw err;
-        emergency = { error: err.message };
+        emergency = err.status === 403 ? { forbidden: true } : { error: err.message };
       }
       return { ...data, emergency };
     },

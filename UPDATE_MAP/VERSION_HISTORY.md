@@ -1,3 +1,17 @@
+## 0.13.4 · 应急密钥（Break-glass）
+
+- 背景：Python 业务崩溃、网关进程挂掉时，看板打不开、值班人员手里也没有裸金属平台凭据。新增一条不依赖业务进程的应急通道：崩溃后自动把裸金属平台 API Key 发给平台管理员与策略指定的关键用户。
+- 配置层：`config/gateway.*.yaml` 新增 `emergency:` 段；`.env` 新增 `SMART_GATE_EMERGENCY_*`、`SMART_GATE_MAIL_*`、`SMART_GATE_SMTP_*`、`SMART_GATE_BAREMETAL_API_KEY`、`SMART_GATE_NODE_ID`/`SMART_GATE_CLUSTER_ID`；优先级 env > 数据库 settings > 文件默认值，设置页热更新。
+- 数据：迁移 v8 新增 `emergency_contacts` / `emergency_events` / `emergency_deliveries` / `emergency_leases`；事件生命周期 pending → delegated/sending → sent/partial/failed → acked，每跳投递单独记账。
+- 投递：HTTP 邮件 API 为主（`fetch`，内置 custom/resend/sendgrid，custom 支持 JSON 模板）；SMTP 兜底（`node:net`/`node:tls`/`node:crypto`，25/587/465，AUTH PLAIN/LOGIN）。失败重试、超时、429/5xx 退避。
+- 触发：进程内自检（数据库读写、近 5 分钟失败率、端点健康、可选 Python 健康地址，连续 N 次失败触发，恢复后补发通知）；外部看门狗 `scripts/emergency-watch.mjs` 独立进程读库发信，覆盖"网关进程已死"场景。
+- 特殊用户：设置页弹窗增删改；CSV 模板下载/上传/预览校验/合并或替换导入，支持中英文表头、引号与逗号转义、UTF-8 BOM。
+- 集群：节点心跳 + 发信托管租约（同一时刻只有一台发信）；无外网节点把事件记为 delegated，由能联网节点认领；全离线时 network_unavailable 并明确报错，不假装成功。
+- 安全：裸金属 Key / 邮件 API Key / SMTP 口令 AES-256-GCM 加密落库（`enc:v1:`），接口只回掩码与指纹；应急接口仅平台管理员；CSV 与邮件头按不可信输入处理；全部动作写审计。
+- 看板：设置页新增「应急密钥」卡片（状态 chips、通道/策略表单、联系人表格、事件列表、演练/测试/探测/确认），新增联系人弹窗与 CSV 导入弹窗。
+- 测试：新增 `tests/emergency.test.mjs`（20 项），全套 **220 / 220** 通过；`_probe/ui-smoke.mjs` 增加设置页与两个弹窗的渲染断言。
+- 文档：README §11、`docs/emergency.md`、`docs/api.md` §3.7、`docs/security.md` §9、本发布说明。
+
 ## 0.13.3 · 用量分析：直读请求流水
 
 - 根因：用量页的表格来自 `request_logs`、曲线来自 `usage_hourly`/`usage_daily`，而聚合表只在网关写流水时增量维护；导入/恢复/同步的库会缺行，页面就出现"表格有数、曲线空白"。合计又是把表格 Top N 行相加，分组一多就偏小。

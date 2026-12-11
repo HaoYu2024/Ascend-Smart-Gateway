@@ -1,15 +1,15 @@
-# 昇腾智能网关 · Ascend Smart Gateway
+﻿# 昇腾智能网关 · Ascend Smart Gateway
 
-[![version](https://img.shields.io/badge/version-V0.13.3-2ea44f.svg?style=flat-square)](#15-文档索引)
+[![version](https://img.shields.io/badge/version-V0.13.4-2ea44f.svg?style=flat-square)](#15-文档索引)
 [![tests](https://img.shields.io/badge/tests-220%20passed-2ea44f.svg?style=flat-square)](#13-二次开发)
 [![security](https://img.shields.io/badge/security-38%20passed-2ea44f.svg?style=flat-square)](#10-安全)
 [![npm deps](https://img.shields.io/badge/npm%20deps-0-blue.svg?style=flat-square)](#13-二次开发)
-[![node](https://img.shields.io/badge/node-22%20bundled-339933.svg?style=flat-square)](#2-30-秒跑起来)
+[![node](https://img.shields.io/badge/node-%3E%3D22.5-339933.svg?style=flat-square)](#2-30-秒跑起来)
 
 > 给 AI 推理算力装一块「电表」和「入口」：谁在用、用在哪个业务、花了多少 Token、服务质量如何——
 > 全部在一个轻量网关里完成，不改造客户模型、不装 K8s、不在 NPU 上放任何组件。
 
-**当前版本 V0.13.3** · 188 项自动化测试 · 38 项安全测试 · 单节点实测 1,000 条在途长流零失败
+**当前版本 V0.13.4** · 220 项自动化测试 · 38 项安全测试 · 单节点实测 1,000 条在途长流零失败
 
 ![运行态势总览](resources/总览.png)
 
@@ -69,18 +69,17 @@
 
 ## 2. 30 秒跑起来
 
-项目自带便携 Node 运行时（`dist/node-runtime/node.exe`，v22.14.0），
-**不需要安装 Node，也不需要 `npm install`**。
+项目没有 npm 运行依赖。启动源码需要本机安装 Node.js 22.5.0 或更高版本；也可以按[便携运行时与离线包制作指南](docs/node-runtime.md)准备本地运行时或制作自包含交付包。
 
 ```powershell
 cd smart-gate            # 进入仓库根目录
-.\start-local.cmd        # 本地演示版，自动使用 dist\node-runtime\node.exe
+.\start-local.cmd        # 本地演示版：优先用本地运行时，否则使用系统 Node.js
 ```
 
 等价写法（想看清启动细节时）：
 
 ```powershell
-& .\dist\node-runtime\node.exe --no-warnings src\main.mjs --profile local
+node --no-warnings src\main.mjs --profile local
 ```
 
 启动后控制台会打印：
@@ -513,7 +512,7 @@ node scripts/emergency-watch.mjs --profile blank --once --dry-run
 cron 示例（每分钟检查一次，失败时写库并投递）：
 
 ```cron
-* * * * * cd /opt/smart-gate && /opt/smart-gate/dist/node-runtime/node scripts/emergency-watch.mjs --profile blank --once >> /var/log/smart-gate-emergency.log 2>&1
+* * * * * cd /opt/smart-gate && node scripts/emergency-watch.mjs --profile blank --once >> /var/log/smart-gate-emergency.log 2>&1
 ```
 
 ### 11.6 联网要求与集群选主
@@ -560,15 +559,15 @@ Invoke-RestMethod http://127.0.0.1:3333/healthz
 Invoke-RestMethod http://127.0.0.1:3333/readyz
 
 # 在线备份（VACUUM INTO，不阻塞读写，产出一致性快照）
-& .\dist\node-runtime\node.exe scripts/backup.mjs --profile local
+node scripts/backup.mjs --profile local
 
 # 重建演示数据（会清空 local 库）
-& .\dist\node-runtime\node.exe scripts/seed.mjs --profile local --reset
+node scripts/seed.mjs --profile local --reset
 
 # 应急通道：单次健康检查 / 常驻看门狗 / 只看不发
-& .\dist\node-runtime\node.exe scripts/emergency-watch.mjs --profile blank --once
-& .\dist\node-runtime\node.exe scripts/emergency-watch.mjs --profile blank --interval 30 --failures 3
-& .\dist\node-runtime\node.exe scripts/emergency-watch.mjs --profile blank --once --dry-run
+node scripts/emergency-watch.mjs --profile blank --once
+node scripts/emergency-watch.mjs --profile blank --interval 30 --failures 3
+node scripts/emergency-watch.mjs --profile blank --once --dry-run
 ```
 
 * **停机**：`Ctrl+C` 后先 `/readyz` 变 503，再等长流跑完（默认 15s）。
@@ -593,13 +592,14 @@ src/
 ├── upstream.mjs    上游调用、超时与取消
 ├── metering.mjs    流水批量落库
 ├── protocol/       SSE、Token、协议转换
-├── api/            client / admin / test 三组接口
+├── emergency/      应急密钥：加密、联网探测、SMTP/HTTP 发信、CSV 联系人、自检与选主
+├── api/            client / admin / test / emergency 四组接口
 ├── web/            看板（index.html + app.js + styles.css）
 └── seed/           演示数据
 ```
 
 约定：纯 ESM、中文注释、错误统一 `GatewayError`、迁移只追加、SQL 只写在 `repo.mjs`。
-改完跑 `npm.cmd test`（188 项）和 `& .\dist\node-runtime\node.exe scripts/smoke.mjs --profile local`（17 项）。
+改完跑 `npm.cmd test`（220 项）和 `node scripts/smoke.mjs --profile local`（17 项）。
 
 **给智能体的操作手册在 [SKILL.md](SKILL.md)**：环境事实、启动命令、Key 生成、超参数、改动配方、红线与验收流程。
 
@@ -608,21 +608,24 @@ src/
 ## 14. 交付与打包
 
 ```powershell
-# 源码包（约 2MB，不含密钥）
-& .\dist\node-runtime\node.exe scripts/package-dist.mjs
+# 源码交付包（不含 Node 运行时和密钥；需要本机 Node.js）
+node scripts/package-dist.mjs
 
-# 自包含包（把 dist\node-runtime 一并打进去，压缩后约 32MB，解压即用）
-$env:SMART_GATE_NODE_RUNTIME = "$PWD\dist\node-runtime"
+# 自包含离线包（运行时目录由 .gitignore 排除，需先按 docs/node-runtime.md 准备）
+$env:SMART_GATE_NODE_RUNTIME = (Resolve-Path .\dist\node-runtime).Path
+$env:SMART_GATE_TARGET = 'win-x64'
 & .\dist\node-runtime\node.exe scripts/package-dist.mjs
+Remove-Item Env:\SMART_GATE_NODE_RUNTIME
+Remove-Item Env:\SMART_GATE_TARGET
 ```
 
 产物在 `dist/`：
 
 ```
-ascend-smart-gateway-local-0.13.3/     本地演示版
-ascend-smart-gateway-blank-0.13.3/     客户交付版
+ascend-smart-gateway-local-0.13.4/     本地演示版
+ascend-smart-gateway-blank-0.13.4/     客户交付版
 *.zip                                  对应压缩包
-dist/node-runtime/node.exe             项目自带 Node（打包时可嵌入）
+dist/node-runtime/                      本地准备的运行时（Git 忽略；离线包可嵌入）
 ```
 
 包内**没有 `.env`、没有密钥**。首次使用：
@@ -647,6 +650,8 @@ Docker 部署：`docker/docker-compose.local.yml`、`docker/docker-compose.blank
 | [docs/node-runtime.md](docs/node-runtime.md) | Windows 与 Linux Node.js 便携运行时制作 |
 | [docs/performance.md](docs/performance.md) | 压测方法、容量推导、瓶颈排序 |
 | [docs/security.md](docs/security.md) | 威胁模型、38 项测试、残余风险 |
+| [docs/emergency.md](docs/emergency.md) | 应急密钥：架构、配置、CSV 字段、集群选主、演练与排障 |
+| [docs/v0.13.4.md](docs/v0.13.4.md) | V0.13.4 发布说明（应急密钥 · Break-glass） |
 | [docs/usage-analytics.md](docs/usage-analytics.md) | 用量分析的取数口径、接口参数与数据源适配器契约（给未来的远端数据库） |
 | [docs/v0.13.2.md](docs/v0.13.2.md) | V0.13.2 发布说明（用户体验输入联想、时间粒度弹窗、对比对象多选） |
 | [docs/v0.13.1.md](docs/v0.13.1.md) | V0.13.1 发布说明（数据源抽象、体验下钻、可视化与导出） |
@@ -672,6 +677,10 @@ Docker 部署：`docker/docker-compose.local.yml`、`docker/docker-compose.blank
 
 **Q：单机能撑 1000 人吗？**
 按 2 次/分钟的中等负载，有余量；重型负载需要双实例和更强的推理集群。见 [§9](#9-能扛多少人)。
+
+**Q：网关挂了，应急邮件还能发出去吗？**
+能，但必须部署外部看门狗：`node scripts/emergency-watch.mjs --profile blank --once` 挂在 cron / systemd timer 上。
+它不依赖网关的 HTTP 服务，直接读数据库并走同一套应急通道。只依赖进程内自检的话，网关进程死了就没人发信。
 
 **Q：管理令牌提示"无效/过期"？**
 管理令牌**不会过期**。401 通常是用了别的 profile 的令牌（local / blank / perf 各不相同），或浏览器里存着旧令牌。

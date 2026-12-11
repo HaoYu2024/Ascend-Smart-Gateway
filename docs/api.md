@@ -591,6 +591,54 @@ curl -X POST http://127.0.0.1:3333/admin/api/servers \
 
 `engine` 来自 `/metrics` 归一化快照（TTFT/ITL 直方图、排队、KV Cache），未接入时为 `null`。
 
+---
+
+### 3.7 应急密钥（Break-glass）
+
+全部接口仅平台管理员可用（租户管理者 403）。详细设计见 [emergency.md](emergency.md)。
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/admin/api/emergency` | 状态：配置、联网、集群、联系人、事件、自检；`?probe=1` 顺带探测 |
+| PATCH | `/admin/api/emergency` | 更新通道 / 策略 / 密钥（白名单字段，密钥类只写不读） |
+| POST | `/admin/api/emergency/probe` | 联网探测并写节点心跳 |
+| POST | `/admin/api/emergency/test` | 测试告警，`{to?, deliverKey?}`（默认不含真实密钥） |
+| POST | `/admin/api/emergency/trigger` | 演练：真实发信，`{summary?, includeKey?, force?}` |
+| GET | `/admin/api/emergency/events?status=&limit=&offset=` | 事件列表 |
+| GET | `/admin/api/emergency/events/{id}` | 事件 + 每跳投递明细 |
+| POST | `/admin/api/emergency/events/{id}/ack` | 确认事件 |
+| GET/POST | `/admin/api/emergency/contacts` | 联系人列表 / 新增 |
+| PATCH/DELETE | `/admin/api/emergency/contacts/{id}` | 修改 / 删除 |
+| GET | `/admin/api/emergency/contacts.csv` | 导出 CSV（`?template=1` 下载模板） |
+| POST | `/admin/api/emergency/contacts/import` | 导入 CSV：`{csv, mode: "merge"\|"replace", dryRun}` |
+
+`PATCH /admin/api/emergency` 可写字段（`.env` 中已设置的项不会被覆盖）：
+
+```text
+enabled
+mail.url | mail.provider | mail.from | mail.from_name | mail.auth_header | mail.auth_scheme
+mail.api_key | mail.timeout_ms | mail.retries | mail.template | mail.subject_prefix
+smtp.host | smtp.port | smtp.secure | smtp.starttls | smtp.user | smtp.pass | smtp.from
+baremetal.label | baremetal.key
+policy.cooldown_minutes | policy.require_network | policy.include_key
+policy.unhealthy_failures | policy.error_rate_threshold | policy.min_samples
+policy.notify_recovery | policy.probe_url | policy.include_admin_users
+```
+
+示例：
+
+```bash
+# 导入联系人（先预览）
+curl -X POST http://127.0.0.1:3334/admin/api/emergency/contacts/import \
+  -H "x-admin-token: $ADMIN" -H "Content-Type: application/json" \
+  -d '{"csv":"name,email,role\n张运维,zhang@example.com,admin\n","mode":"merge","dryRun":true}'
+```
+
+事件状态：`pending` / `delegated` / `sending` / `sent` / `partial` / `failed` / `suppressed` / `network_unavailable` / `acked`。
+无外网且集群内无人能联网时返回 `503 emergency_offline`，事件仍会落库。
+
+---
+
 ## 4. 运维接口
 
 | 路径 | 说明 |

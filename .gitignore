@@ -22,12 +22,7 @@ data/cases/*
 # Local runtime, logs, caches, and generated packages
 node_modules/
 dist/*
-!dist/node-runtime/
-dist/node-runtime/*
-!dist/node-runtime/node.exe
-!dist/node-runtime/bin/
-dist/node-runtime/bin/*
-!dist/node-runtime/bin/node
+dist/node-runtime/
 *.log
 *.tmp
 _probe/
