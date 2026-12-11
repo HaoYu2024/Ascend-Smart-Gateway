@@ -517,8 +517,8 @@ async function dispatch(ctx, req, res, url, sub, actor) {
         ...t,
         users: store.listUsers({ tenantId: t.id }).length,
         businesses: store.listBusinesses({ tenantId: t.id }).length,
-        keys: store.listApiKeys({ tenantId: t.id, status: 'active' }).length,
-        keysPaused: store.listApiKeys({ tenantId: t.id, status: 'paused' }).length,
+        keys: store.listApiKeys({ tenantId: t.id, status: 'active', limit: null }).length,
+        keysPaused: store.listApiKeys({ tenantId: t.id, status: 'paused', limit: null }).length,
       }));
     sendJson(res, 200, { tenants });
     return;
@@ -600,7 +600,7 @@ async function dispatch(ctx, req, res, url, sub, actor) {
     const base = store.listApiKeys({
       tenantId: tenantScope || q.get('tenant_id') || undefined,
       includeDeleted: true,
-      limit: 2000,
+      limit: null,
     });
     const usageById = store.keyUsage({ from: win.from, to: win.to, keyIds: base.map((key) => key.id) });
     const decorate = (key) => ({
@@ -636,7 +636,7 @@ async function dispatch(ctx, req, res, url, sub, actor) {
     const countBy = (predicate) => all.filter(predicate).length;
     const clock = store.clock();
     // 平台视角下额外给出"全平台密钥数"，避免「租户与密钥」按租户过滤时与治理页数字对不上
-    const platformTotal = tenantScope ? null : store.listApiKeys({ limit: 2000 }).length;
+    const platformTotal = tenantScope ? null : store.listApiKeys({ limit: null }).length;
     const visibleTotal = all.filter((key) => key.status !== 'deleted').length;
     sendJson(res, 200, {
       window: { from: win.from, to: win.to, label: win.label, bucket: win.spanMs <= 2 * 86_400_000 ? 'hour' : 'day' },

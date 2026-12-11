@@ -563,6 +563,13 @@ function mapLog(row) {
   };
 }
 
+function isAlignedWindow(from, to, bucketMs) {
+  const start = Date.parse(from);
+  const end = Date.parse(to);
+  return Number.isFinite(start) && Number.isFinite(end)
+    && start % bucketMs === 0 && end % bucketMs === 0;
+}
+
 export class Store {
   constructor(db, config, dialect = null) {
     this.db = db;
@@ -994,9 +1001,11 @@ export class Store {
         or k.tenant_id like ?${LIKE_ESCAPE} or k.user_id like ?${LIKE_ESCAPE} or k.business_id like ?${LIKE_ESCAPE})`);
       params.push(like, like, like, like, like, like);
     }
+    const effectiveLimit = limit === undefined ? 500 : limit;
+    const bounded = Number.isFinite(Number(effectiveLimit)) && Number(effectiveLimit) > 0;
     const sql = `${KEY_SELECT} ${where.length ? `where ${where.join(' and ')}` : ''}
-      order by k.created_at desc limit ?`;
-    params.push(Math.min(Math.max(Number(limit) || 500, 1), 2000));
+      order by k.created_at desc${bounded ? ' limit ?' : ''}`;
+    if (bounded) params.push(Math.floor(Number(effectiveLimit)));
     const clock = this.clock();
     return this.all(sql, ...params).map((row) => mapKey(row, clock));
   }
@@ -2123,6 +2132,11 @@ export class Store {
 
   /** 按小时或天返回趋势数据 */
   usageSeries({ from, to, bucket = 'hour', tenantId, businessId, modelId, serviceId, serverId, userId, fallbackToRaw = true } = {}) {
+    // Bucket tables store complete UTC hours/days. A partial edge bucket cannot
+    // be clipped after aggregation, so use the exact request log window.
+    if (!isAlignedWindow(from, to, bucket === 'day' ? 86_400_000 : 3_600_000)) {
+      return this.usageSeriesRaw({ from, to, bucket, tenantId, userId, businessId, modelId, serviceId, serverId });
+    }
     const table = bucket === 'day' ? 'usage_daily' : 'usage_hourly';
     const where = ['bucket >= ?', 'bucket < ?'];
     const params = [from, to];
@@ -3051,7 +3065,7 @@ export class Store {
     const column = EXPERIENCE_DIMENSION_COLUMNS[groupBy];
     if (!column) throw new GatewayError('invalid_group_by', `不支持的体验维度: ${groupBy}`, 400);
 
-    if (source === 'aggregate') {
+    if (source === 'aggregate' && isAlignedWindow(from, to, 3_600_000)) {
       return this.experienceFromAggregates({ from, to, groupBy, limit, filters });
     }
 

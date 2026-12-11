@@ -124,6 +124,21 @@ test('体验聚合表可按直方图合并出分位', () => {
   }
 });
 
+test('体验聚合的非整小时窗口回退明细，避免首尾小时重复计入', () => {
+  const { store, cleanup } = setup();
+  try {
+    const at = Date.now() - 60_000;
+    insertLog(store, { requestId: 'edge-in', createdAt: new Date(at).toISOString().replace(/\.\d{3}Z$/, 'Z'), ttftMs: 120 });
+    const from = new Date(at - 30_000).toISOString().replace(/\.\d{3}Z$/, 'Z');
+    const to = new Date(at + 30_000).toISOString().replace(/\.\d{3}Z$/, 'Z');
+    const raw = store.experienceBreakdown({ from, to, groupBy: 'server', source: 'raw' });
+    const aggregate = store.experienceBreakdown({ from, to, groupBy: 'server', source: 'aggregate' });
+    assert.equal(aggregate.reduce((sum, row) => sum + row.requests, 0), raw.reduce((sum, row) => sum + row.requests, 0));
+  } finally {
+    cleanup();
+  }
+});
+
 test('引擎快照：按服务器取最新一条', () => {
   const { store, cleanup } = setup();
   try {

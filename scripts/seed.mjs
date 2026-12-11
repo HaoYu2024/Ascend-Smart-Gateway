@@ -53,7 +53,7 @@ const bootstrap = applyBootstrap(config, store);
 console.log('引导数据:', JSON.stringify(bootstrap));
 
 if (args.profile === 'local') {
-  const result = seedLocal({ store, config, force: true });
+  const result = seedLocal({ store, config, force: args.force });
   console.log('演示数据:', JSON.stringify({ requests: result.backfill?.requests, keys: result.keys?.length }));
   if (result.keys?.length) {
     console.log('\n演示 API Key（明文，仅本地演示环境）：');

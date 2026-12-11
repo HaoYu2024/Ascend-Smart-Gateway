@@ -157,6 +157,7 @@ export function seedLocal({ store, config, force = false }) {
       store.db.exec('delete from request_logs');
       store.db.exec('delete from usage_hourly');
       store.db.exec('delete from usage_daily');
+      store.db.exec('delete from experience_hourly');
       store.db.exec('delete from api_keys');
       store.db.exec('delete from businesses');
       store.db.exec('delete from users');
@@ -341,7 +342,7 @@ function generateHistory({ store, config }) {
           ? (rand() < 0.95 ? 'observed' : 'estimated')
           : (status === 'cancelled' ? 'partial' : 'unknown');
 
-        store.insertRequestLog({
+        const entry = {
           requestId: `seed_${uuid()}`,
           tenantId: business.tenantId,
           userId: key.userId,
@@ -372,24 +373,15 @@ function generateHistory({ store, config }) {
           costUsd,
           dataSource: 'seed',
           ...attrFields,
-        });
-        store.accumulateUsage({
-          requestId: `seed_${i}`,
-          tenantId: business.tenantId,
-          userId: key.userId,
-          businessId: business.id,
-          modelId: model.id,
-          status,
-          inputTokens,
-          outputTokens: status === 'success' ? outputTokens : Math.round(outputTokens * 0.3),
-          cachedTokens,
-          ttftMs,
-          latencyMs,
-          createdAt,
-          ...attrFields,
-        });
+        };
+        store.insertRequestLog(entry);
+        store.accumulateUsage(entry);
         total += 1;
       }
+    }
+    for (const key of businessKeys.values()) {
+      store.run(`update api_keys set (request_count, last_used_at) =
+        (select count(*), max(created_at) from request_logs where api_key_id = ?) where id = ?`, key.id, key.id);
     }
   });
 

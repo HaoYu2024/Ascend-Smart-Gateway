@@ -111,7 +111,6 @@ function createRequestMeter({ ctx, req, auth, model, endpoint, service = null, p
         costUsd,
         createdAt,
       }));
-      if (auth?.keyId) ctx.store.touchApiKey(auth.keyId);
     } catch (e) {
       log.error('计量入队失败', { requestId, error: e.message });
     }
@@ -367,14 +366,15 @@ async function proxyCompletion(ctx, req, res, { clientProtocol }) {
           log.info('客户端中断流式请求', { requestId, model: model.id, latencyMs: Math.round(latencyMs) });
           return;
         }
-        if (streamFailure) {
+        if (streamFailure || !observed.completed) {
+          const failureMessage = streamFailure?.message || '上游流在终止标记前结束';
           meter.finish({
             status: 'error', usage: observed, ttftMs: observed.ttftMs,
             ttfbMs: upstreamTtfbMs, itl: observed.itl, chunkCount: observed.chunkCount,
             errorCode: 'upstream_stream_error', httpStatus: 502, latencyMs,
           });
-          ctx.store.recordEndpointResult(endpoint.id, { ok: false, error: streamFailure.message });
-          log.warn('上游流式响应中断', { requestId, model: model.id, error: streamFailure.message });
+          ctx.store.recordEndpointResult(endpoint.id, { ok: false, error: failureMessage });
+          log.warn('上游流式响应中断', { requestId, model: model.id, error: failureMessage });
           return;
         }
         if (observed.error) {

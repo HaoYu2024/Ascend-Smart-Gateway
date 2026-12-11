@@ -17,10 +17,12 @@
  *
  * 1. **至少一次**：`write(batch)` 返回成功之前，框架不会丢弃该批次，也不会推进游标；
  *    因此同一条流水可能被投递多次。
- * 2. **幂等由 requestId 保证**：batch 里每条都有 `requestId`（本地表里唯一），
- *    实现方应据此去重（`insert ... on conflict (request_id) do nothing` 之类）。
+ * 2. **目标库必须按 requestId 幂等去重**：batch 里每条都有 `requestId`（本地表里唯一），
+ *    实现方必须在目标库用唯一键/事务做原子去重（`insert ... on conflict (request_id) do nothing` 之类）。
+ *    超时或进程停止时，目标端可能已提交但确认未到；框架会重投，所以仅靠框架无法避免重复写入。
  * 3. **不阻塞**：框架已经在独立任务里调用 `write`，实现方可以放心做慢 IO；
- *    但**必须**遵守传入的 `signal`，否则只会撞上框架的 timeout 并被判失败。
+ *    但**必须**遵守传入的 `signal`，否则只会撞上框架的 timeout 并被判失败；abort 不保证目标端回滚，
+ *    幂等去重仍是目标库的责任。
  * 4. **批次是"整批或整批不投"**：`write` 抛错 = 整批未接受，框架会整批重投
  *    （已接受过的条目因此可能重复，这正是第 1、2 条存在的原因）。
  *    若只接受了一部分，返回 `{ accepted, rejected: [{ requestId, retryable }] }`：

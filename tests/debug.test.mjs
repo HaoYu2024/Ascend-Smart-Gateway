@@ -593,3 +593,29 @@ test('debug.record_metering=true 时调测才写入业务流水（并标记 data
     config.debug.recordMetering = false;
   }
 });
+
+test('store_content=false：历史隐藏正文与 Prompt，但保留路由结构', async () => {
+  config.debug.storeContent = false;
+  try {
+    const response = await run({
+      scenarioId: 'route-preview',
+      identity: { tenantId: 't001', userId: 'u001', businessId: 'b001' },
+      modelId: 'stub-openai',
+      params: { prompt: '机密内容-XYZ', stream: false },
+    });
+    assert.equal(response.status, 200);
+    const body = await response.json();
+    // 调测结果本身不裁剪：用户刚发出去的内容要能原样看到
+    assert.equal(body.result.output.request.body.messages[0].content.includes('机密内容-XYZ'), true);
+    const detail = await (await call(`/admin/api/debug/runs/${body.run.id}`, {
+      headers: adminHeaders(),
+    })).json();
+    // 历史里：结构保留、正文留长度
+    assert.equal(detail.output.decision.endpointId, 'ep-stub-openai');
+    assert.equal(detail.output.request.body.messages[0].content, null);
+    assert.ok(detail.output.request.body.messages[0].contentLength > 0);
+    assert.ok(String(detail.params.prompt).includes('机密内容-XYZ'), false);
+  } finally {
+    config.debug.storeContent = true;
+  }
+});

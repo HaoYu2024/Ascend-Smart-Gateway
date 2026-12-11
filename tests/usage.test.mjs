@@ -314,19 +314,19 @@ test('用量分析：非法粒度返回 400 invalid_bucket', () => {
 
 /* ------------------------------ 取数路径 ------------------------------ */
 
-test('用量分析：path=aggregate 只读聚合表，并在 notes 里说明边界', () => {
+test('用量分析：非整桶 aggregate 窗口回退明细，保证合计与曲线一致', () => {
   const { store, cleanup } = setup();
   try {
     const now = Date.now();
-    // 只写流水：聚合表为空 → 聚合路径必须是"没数据"，原始流水路径必须有数据
-    insertLogOnly(store, { requestId: 'agg1', createdAt: isoFromMs(now - 60_000) });
-    const logs = buildUsage({ store, win: windowOf(24), path: 'logs' });
-    const aggregate = buildUsage({ store, win: windowOf(24), path: 'aggregate' });
-    assert.equal(logs.totals.requests, 1);
+    const at = now - 60_000;
+    insertLogOnly(store, { requestId: 'agg1', createdAt: isoFromMs(at) });
+    const win = { from: isoFromMs(at - 30_000), to: isoFromMs(at + 30_000), spanMs: 60_000, label: '1m' };
+    const aggregate = buildUsage({ store, win, path: 'aggregate' });
+    const seriesRequests = aggregate.series.reduce((sum, row) => sum + row.requests, 0);
+    assert.equal(aggregate.totals.requests, 1);
     assert.equal(aggregate.path, 'aggregate');
-    assert.equal(aggregate.totals.requests, 0);
-    assert.equal(aggregate.dataState, 'empty');
-    assert.ok(aggregate.notes.some((note) => note.includes('聚合表')));
+    assert.equal(aggregate.dataState, 'ok');
+    assert.equal(seriesRequests, aggregate.totals.requests);
     assert.equal(aggregate.totals.ttft.n, 0);
   } finally {
     cleanup();

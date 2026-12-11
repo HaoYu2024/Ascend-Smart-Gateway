@@ -234,6 +234,22 @@ test('重启补齐：从本地库游标之后继续投，且跳过演示数据',
   await manager.stop();
 });
 
+test('补投分页期间到达的新请求排在所有历史页之后', async () => {
+  const rows = Array.from({ length: 6 }, (_, index) => ({ id: index + 1, requestId: `r${index + 1}`, dataSource: 'live' }));
+  const store = fakeStore({ rows, cursor: 0 });
+  const sink = new CollectingSink();
+  const manager = new SinkManager({ sink, config: makeConfig({ maxBacklog: 2, batchSize: 1 }), store });
+
+  const started = await manager.start();
+  assert.equal(started.resumed, 2);
+  manager.enqueue([{ localId: 6, entry: { requestId: 'r6', localId: 6 } }]);
+  assert.ok(await waitFor(() => manager.stats.delivered === 6));
+  const orderedIds = sink.batches.flatMap((batch) => batch.map((entry) => entry.localId ?? Number(entry.requestId.slice(1))));
+  assert.deepEqual(orderedIds, [1, 2, 3, 4, 5, 6]);
+  assert.equal(manager.stats.deliveredCursor, 6);
+  await manager.stop();
+});
+
 test('catch_up=false 时不回补历史，只投新数据', async () => {
   const store = fakeStore({ rows: [{ id: 9, requestId: 'old' }], cursor: 0 });
   const sink = new CollectingSink();

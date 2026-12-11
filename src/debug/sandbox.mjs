@@ -24,6 +24,23 @@ function capText(value, max = MAX_STORED_CHARS) {
   return value.length <= max ? value : `${value.slice(0, max)}…（已截断，共 ${value.length} 字符）`;
 }
 
+/** 递归隐藏用户内容（Prompt / 回答 / System），保留结构字段 */
+function redactContent(value, depth) {
+  if (depth > 6 || value === null || value === undefined) return value;
+  if (Array.isArray(value)) return value.slice(0, 100).map((item) => redactContent(item, depth + 1));
+  if (typeof value !== 'object') return value;
+  const out = {};
+  for (const [key, item] of Object.entries(value)) {
+    if ((key === 'content' || key === 'prompt' || key === 'system') && typeof item === 'string') {
+      out[`${key}Length`] = item.length;
+      out[key] = null;
+      continue;
+    }
+    out[key] = redactContent(item, depth + 1);
+  }
+  return out;
+}
+
 export class Sandbox {
   constructor({ store, config, registry, metering = null, version = null }) {
     this.store = store;
@@ -502,13 +519,9 @@ export class Sandbox {
   stripForStorage(output) {
     if (output === null || output === undefined) return null;
     if (this.config.debug.storeContent === false) {
-      return {
-        contentLength: typeof output.content === 'string' ? output.content.length : null,
-        content: null,
-        usage: output.usage ?? null,
-        finishReason: output.finishReason ?? null,
-        redacted: true,
-      };
+      // 只隐藏"用户内容"（Prompt / 回答正文 / System），保留路由决策、候选端点、用量等结构，
+      // 否则关掉正文保存后，分流预演这类场景的历史就没法回看了。
+      return redactContent(output, 0);
     }
     if (typeof output !== 'object') return output;
     if (typeof output.content === 'string') {

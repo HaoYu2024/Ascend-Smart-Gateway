@@ -19,13 +19,35 @@ const models = store.listModels();
 const tenants = store.listTenants();
 const users = store.listUsers();
 const businesses = store.listBusinesses();
-const keys = store.listApiKeys({ limit: 100 });
 const endpoints = models.flatMap((model) => model.endpoints.map((endpoint) => ({ ...endpoint, modelId: model.id })));
 if (!servers.length || !models.length || !tenants.length || !users.length || !businesses.length || !endpoints.length) {
   throw new Error('案例库缺少基础维度。请先用本地演示数据初始化案例库。');
 }
+function fixtureKey(tenantId, userId, businessId) {
+  return store.get(`select id from api_keys where tenant_id = ? and user_id = ? and business_id = ?
+    and scope = 'project' and status = 'active' order by id limit 1`, tenantId, userId, businessId)?.id ?? null;
+}
+function reconcileSampleCounters() {
+  // 老案例的种子生成器没有设置初始计数。只补尚未记过数、仅有关联样例流水的密钥。
+  store.run(`update api_keys set (request_count, last_used_at) = (select count(*), max(created_at)
+    from request_logs where api_key_id = api_keys.id) where request_count = 0 and last_used_at is null
+    and exists (select 1 from request_logs where api_key_id = api_keys.id and data_source = 'seed')
+    and not exists (select 1 from request_logs where api_key_id = api_keys.id and data_source <> 'seed')`);
+  store.setSetting('case.visualization.identities.v1', new Date().toISOString());
+}
 if (store.getSetting('case.visualization.seed.v2')) {
-  console.log('案例库可视化合成数据已存在，跳过重复写入。');
+  if (!store.getSetting('case.visualization.identities.v1')) {
+    store.transaction(() => {
+      const runs = store.all(`select id, tenant_id, user_id, business_id from debug_runs
+        where data_source = 'case-synthetic' and via = 'case-fixture'`);
+      for (const run of runs) {
+        store.run('update debug_runs set api_key_id = ? where id = ?',
+          fixtureKey(run.tenant_id, run.user_id, run.business_id), run.id);
+      }
+      reconcileSampleCounters();
+    });
+  }
+  console.log('案例库合成数据已就绪。');
   closeDatabase(db);
   process.exit(0);
 }
@@ -107,7 +129,7 @@ store.transaction(() => {
       scenarioId, scenarioTitle, scenarioGroup, status,
       actor: user.id, actorRole: 'admin', actorScope: 'platform', via: 'case-fixture',
       tenantId: tenant.id, userId: user.id, businessId: business.id,
-      apiKeyId: keys.find((key) => key.tenantId === tenant.id)?.id || null,
+      apiKeyId: fixtureKey(tenant.id, user.id, business.id),
       modelId: model.id, actualModelId: model.backendModel,
       endpointId: endpoint.id, serverId: server.id, stream: i % 2 === 0,
       protocol: model.protocol, upstreamProtocol: endpoint.protocol,
@@ -124,6 +146,7 @@ store.transaction(() => {
     runsInserted += 1;
   }
   store.setSetting('case.visualization.seed.v2', iso(now));
+  reconcileSampleCounters();
 });
 
 console.log(JSON.stringify({

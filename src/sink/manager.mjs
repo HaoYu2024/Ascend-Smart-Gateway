@@ -22,6 +22,7 @@ import { assertSink } from './port.mjs';
 import { log } from '../log.mjs';
 
 const DEFAULT_STOP_GRACE_MS = 5_000;
+const MAX_CATCH_UP_PAGE_SIZE = 5_000;
 
 export class SinkManager {
   constructor({ sink, config, store, logger = log }) {
@@ -47,6 +48,9 @@ export class SinkManager {
 
     this.deliveredCursor = 0;
     this.pendingCursor = 0;
+    // A full page may have another page behind it. While paging, new rows are
+    // left in the local store and picked up after the current cursor advances.
+    this.catchUpActive = false;
     this.counters = {
       delivered: 0,
       ignored: 0,
@@ -148,9 +152,17 @@ export class SinkManager {
         }
       }
       const deadline = Date.now() + graceMs;
-      while (this.ensured && this.queue.length > this.head && Date.now() < deadline) {
+      // drain() may already own the head batch. Never submit that same batch
+      // from stop(); wait for it within the shutdown budget instead.
+      while (this.running && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, Math.min(10, Math.max(1, deadline - Date.now()))));
+      }
+      while (!this.running && this.ensured && (this.queue.length > this.head || this.catchUpActive) && Date.now() < deadline) {
         const batch = this.peekBatch();
-        if (batch.length === 0) break;
+        if (batch.length === 0) {
+          if (this.catchUpActive && this.loadCatchUpPage() > 0) continue;
+          break;
+        }
         const outcome = await this.deliver(batch);
         if (!outcome.ok) break;
         this.onBatchSuccess(batch, outcome.result);
@@ -186,6 +198,9 @@ export class SinkManager {
         continue;
       }
       if (item.localId > this.pendingCursor) this.pendingCursor = item.localId;
+      // Historical rows must be drained first. These requests are already
+      // persisted by the caller, so the next catch-up page will include them.
+      if (this.catchUpActive) continue;
       if (this.queue.length - this.head >= this.cfg.maxBacklog) {
         if (this.cfg.onOverflow === 'drop_oldest') {
           const dropped = this.queue[this.head];
@@ -223,17 +238,24 @@ export class SinkManager {
    */
   catchUp() {
     if (!this.cfg.catchUp) return 0;
+    return this.loadCatchUpPage();
+  }
+
+  loadCatchUpPage() {
     let rows = [];
+    const pageSize = Math.min(this.cfg.maxBacklog, MAX_CATCH_UP_PAGE_SIZE);
     try {
       rows = this.store.listUndeliveredLogs({
         afterId: this.deliveredCursor,
-        limit: this.cfg.maxBacklog,
+        limit: pageSize,
       });
     } catch (e) {
+      this.catchUpActive = true;
       this.logger.warn('读取待补投流水失败', { error: e?.message });
       return 0;
     }
     for (const row of rows) this.queue.push({ localId: row.id, entry: row });
+    this.catchUpActive = rows.length === pageSize;
     this.compactQueue();
     return rows.length;
   }
@@ -275,7 +297,10 @@ export class SinkManager {
     try {
       while (!this.stopped) {
         const batch = this.peekBatch();
-        if (batch.length === 0) break;
+        if (batch.length === 0) {
+          if (this.catchUpActive && this.loadCatchUpPage() > 0) continue;
+          break;
+        }
         const outcome = await this.deliver(batch);
         if (!outcome.ok) {
           this.onBatchFailure(batch, outcome.error);
@@ -287,7 +312,7 @@ export class SinkManager {
       }
     } finally {
       this.running = false;
-      if (this.queue.length > this.head && !this.stopped && !this.down) {
+      if ((this.queue.length > this.head || this.catchUpActive) && !this.stopped && !this.down) {
         this.schedule(this.cfg.intervalMs);
       }
     }
@@ -336,6 +361,7 @@ export class SinkManager {
     this.failureStreak = 0;
     this.nextAttemptAt = 0;
     this.consumeBatch(batch);
+    if (this.catchUpActive && this.queue.length === this.head) this.loadCatchUpPage();
   }
 
   onBatchFailure(batch, error) {

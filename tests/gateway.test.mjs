@@ -67,6 +67,14 @@ function startStub() {
         const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
         if (body.stream) {
           res.writeHead(200, { 'content-type': 'text/event-stream' });
+          if (body.messages?.[0]?.content === 'premature-eof') {
+            sseWrite(res, null, {
+              id: 'stub-truncated', object: 'chat.completion.chunk', created: 1, model: body.model,
+              choices: [{ index: 0, delta: { content: 'partial' }, finish_reason: null }],
+            });
+            res.end();
+            return;
+          }
           sseWrite(res, null, {
             id: 'stub-1', object: 'chat.completion.chunk', created: 1, model: body.model,
             choices: [{ index: 0, delta: { role: 'assistant' }, finish_reason: null }],
@@ -371,6 +379,18 @@ test('OpenAI 流式：逐事件转发、usage 注入但不泄露给客户端', a
   assert.equal(log.outputTokens, 2);
   assert.ok(log.ttftMs >= 0);
   assert.equal(log.stream, true);
+});
+
+test('OpenAI 流式：上游提前 EOF 记为失败', async () => {
+  const response = await api('/v1/chat/completions', {
+    method: 'POST', headers: clientHeaders(),
+    body: { model: 'stub-openai', messages: [{ role: 'user', content: 'premature-eof' }], stream: true },
+  });
+  const requestId = response.headers.get('x-request-id');
+  await response.text();
+  const log = store.getRequestLog(requestId);
+  assert.equal(log.status, 'error');
+  assert.equal(log.errorCode, 'upstream_stream_error');
 });
 
 test('OpenAI 客户端 → Anthropic 上游：协议转换（非流式）', async () => {

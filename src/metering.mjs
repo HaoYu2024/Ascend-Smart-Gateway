@@ -9,6 +9,8 @@
  */
 import { log } from './log.mjs';
 import { isoNow } from './util.mjs';
+import fs from 'node:fs';
+import path from 'node:path';
 
 const MAX_BATCH = 5000;
 
@@ -52,19 +54,7 @@ export class MeteringService {
     try {
       while (this.queue.length) {
         const batch = this.queue.slice(0, MAX_BATCH);
-        const flushed = [];
-        this.store.transaction(() => {
-          for (const entry of batch) {
-            const localId = this.store.insertRequestLog(entry);
-            this.store.accumulateUsage(entry);
-            if (localId) flushed.push({ localId, entry });
-          }
-        });
-        this.queue.splice(0, batch.length);
-        this.stats.written += batch.length;
-        this.consecutiveFailures = 0;
-        // 出站补投：只入队，不等待；任何异常都不会影响已经落库的流水
-        this.notifyFlushed(flushed);
+        this.persistBatch(batch);
       }
     } catch (e) {
       this.stats.errors += 1;
@@ -75,6 +65,61 @@ export class MeteringService {
       }
     } finally {
       this.flushing = false;
+    }
+  }
+
+  persistBatch(batch) {
+    const flushed = [];
+    try {
+      this.store.transaction(() => {
+        for (const entry of batch) {
+          const localId = this.store.insertRequestLog(entry);
+          this.store.accumulateUsage(entry);
+          // API-key usage must commit with the request row and its usage aggregate.
+          if (entry.apiKeyId && typeof this.store.touchApiKey === 'function') this.store.touchApiKey(entry.apiKeyId);
+          if (localId) flushed.push({ localId, entry });
+        }
+      });
+      this.queue.splice(0, batch.length);
+      this.stats.written += batch.length;
+      this.consecutiveFailures = 0;
+      this.notifyFlushed(flushed);
+    } catch (error) {
+      // Only data/constraint failures are isolated. Lock, IO, and unknown failures
+      // retain the whole batch for retry because splitting cannot repair them.
+      const code = String(error?.code || '');
+      const sqliteCode = Number(error?.errcode);
+      const sqlitePrimaryCode = Number.isInteger(sqliteCode) ? sqliteCode & 0xff : null;
+      const poison = /CONSTRAINT|MISMATCH|RANGE|TOOBIG|MISUSE/.test(code)
+        || [19, 20, 25, 18].includes(sqlitePrimaryCode);
+      if (poison && batch.length > 1) {
+        const half = Math.ceil(batch.length / 2);
+        this.persistBatch(batch.slice(0, half));
+        this.persistBatch(batch.slice(half));
+        return;
+      }
+      if (poison && batch.length === 1) {
+        this.saveFailedRecord(batch[0], error);
+        this.queue.splice(0, 1);
+        this.stats.errors += 1;
+        return;
+      }
+      throw error;
+    }
+  }
+
+  saveFailedRecord(entry, error) {
+    const file = path.join(this.config.dataDir || '.', 'metering-failures.ndjson');
+    // Failed records remain recoverable, but never write prompts or completions
+    // to this plaintext recovery file, even when content storage is enabled.
+    const safeEntry = { ...entry, requestBody: null, responseBody: null };
+    try {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.appendFileSync(file, `${JSON.stringify({ savedAt: isoNow(), errorCode: error?.code || 'unknown', entry: safeEntry })}\n`, { mode: 0o600 });
+      log.error('计量坏记录已隔离保存', { requestId: entry.requestId, file, errorCode: error?.code || 'unknown' });
+    } catch (saveError) {
+      // Do not remove the queue item if durable isolation itself failed.
+      throw saveError;
     }
   }
 
@@ -90,6 +135,21 @@ export class MeteringService {
 
   close() {
     this.flush({ retry: false });
+    if (this.queue.length) {
+      const pending = [...this.queue];
+      const file = path.join(this.config.dataDir || '.', 'metering-failures.ndjson');
+      try {
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        const lines = pending.map((entry) => JSON.stringify({
+          savedAt: isoNow(), reason: 'shutdown_pending', entry: { ...entry, requestBody: null, responseBody: null },
+        })).join('\n') + '\n';
+        fs.appendFileSync(file, lines, { mode: 0o600 });
+        this.queue.splice(0, pending.length);
+        log.error('退出时待写计量已持久化', { count: pending.length, file });
+      } catch (e) {
+        log.error('退出时待写计量持久化失败；数据仍保留在内存队列', { count: this.queue.length, error: e?.message });
+      }
+    }
   }
 }
 
